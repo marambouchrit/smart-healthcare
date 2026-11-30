@@ -1,7 +1,7 @@
 asyncapi: 3.0.0
 info:
   title: Smart Healthcare — Notifications des prises en charge
-  version: 1.0.0
+  version: 1.1.0
   description: |
     Messages asynchrones de la plateforme Smart Healthcare (P6.1, D56).
 
@@ -21,6 +21,11 @@ info:
     - traitement **idempotent** : un message reçu deux fois (même `alerteId`) ne crée pas de seconde notification ;
     - message illisible ou non conforme → rejeté sans redistribution vers la file de lettres mortes
       `notifications.prises-en-charge.rejetes`.
+
+    Escalade (P6.3, D57) : quand une alerte n'a pas été acquittée par un médecin dans le délai prévu (5 min par
+    défaut), l'orchestrateur publie un message `AlerteEscaladee` sur le même exchange (clé `alerte.escaladee`) ; le
+    service Notifications le consomme dans la file `notifications.escalades` (mêmes garanties, même file de lettres
+    mortes) et prévient l'urgentiste de garde par e-mail et par SMS. Idempotence : une seule escalade par alerte.
   contact:
     name: Projet Smart Healthcare (SOC, ING GINF 3)
 
@@ -56,6 +61,44 @@ channels:
           name: smart-healthcare.prises-en-charge
           type: topic
           durable: true
+          autoDelete: false
+          vhost: /
+        bindingVersion: 0.3.0
+
+  alerteEscaladee:
+    address: alerte.escaladee
+    title: Alerte non acquittée dans le délai (P6.3)
+    description: Clé de routage de l'exchange topic `smart-healthcare.prises-en-charge` pour les escalades.
+    messages:
+      alerteEscaladee:
+        $ref: '#/components/messages/AlerteEscaladee'
+    bindings:
+      amqp:
+        is: routingKey
+        exchange:
+          name: smart-healthcare.prises-en-charge
+          type: topic
+          durable: true
+          autoDelete: false
+          vhost: /
+        bindingVersion: 0.3.0
+
+  fileEscalades:
+    address: notifications.escalades
+    title: File des escalades du service Notifications (P6.3)
+    description: |
+      File durable liée à l'exchange `smart-healthcare.prises-en-charge` avec la clé `alerte.escaladee`. Lettres
+      mortes : même exchange `smart-healthcare.prises-en-charge.dlx` → file `notifications.prises-en-charge.rejetes`.
+    messages:
+      alerteEscaladee:
+        $ref: '#/components/messages/AlerteEscaladee'
+    bindings:
+      amqp:
+        is: queue
+        queue:
+          name: notifications.escalades
+          durable: true
+          exclusive: false
           autoDelete: false
           vhost: /
         bindingVersion: 0.3.0
@@ -105,6 +148,36 @@ operations:
       $ref: '#/channels/fileNotifications'
     messages:
       - $ref: '#/channels/fileNotifications/messages/priseEnChargeTerminee'
+    bindings:
+      amqp:
+        ack: true
+        bindingVersion: 0.3.0
+
+  publierEscalade:
+    action: send
+    title: L'orchestrateur signale une alerte non acquittée
+    summary: |
+      Un message par alerte escaladée, après la mutation GraphQL escaladerAlerte (statut ESCALADEE) et avant
+      l'événement SSE « escalade ». Republié après une panne (le consommateur est idempotent).
+    channel:
+      $ref: '#/channels/alerteEscaladee'
+    messages:
+      - $ref: '#/channels/alerteEscaladee/messages/alerteEscaladee'
+    bindings:
+      amqp:
+        deliveryMode: 2
+        mandatory: true
+        timestamp: true
+        bindingVersion: 0.3.0
+
+  recevoirEscalade:
+    action: receive
+    title: Le service Notifications prévient l'urgentiste de garde
+    summary: E-mail et SMS au médecin désigné ; acquittement manuel après l'enregistrement.
+    channel:
+      $ref: '#/channels/fileEscalades'
+    messages:
+      - $ref: '#/channels/fileEscalades/messages/alerteEscaladee'
     bindings:
       amqp:
         ack: true
@@ -182,7 +255,72 @@ components:
             erreur: 'DROITS_CNAM (SOAP) après 3 essais : SOAP indisponible : connexion impossible'
             horodatage: '2026-11-30T16:40:12+01:00'
 
+    AlerteEscaladee:
+      name: AlerteEscaladee
+      title: Alerte non acquittée, escaladée (P6.3)
+      contentType: application/json
+      correlationId:
+        description: Identifiant de l'alerte, aussi clé d'idempotence côté consommateur.
+        location: $message.payload#/alerteId
+      payload:
+        $ref: '#/components/schemas/AlerteEscaladee'
+      bindings:
+        amqp:
+          contentEncoding: utf-8
+          messageType: alerte-escaladee
+          bindingVersion: 0.3.0
+      examples:
+        - name: rendezVousNonAcquitte
+          summary: Rendez-vous réservé, alerte critique non acquittée après 5 min
+          payload:
+            alerteId: ALR-000001
+            patientId: TN-0012345
+            niveau: CRITIQUE
+            type: FREQUENCE_CARDIAQUE
+            message: Fréquence cardiaque 165 bpm > 140 bpm
+            horodatageAlerte: '2026-11-30T16:32:00+01:00'
+            workflowId: WF-000001
+            etatPriseEnCharge: TERMINE
+            delaiAcquittement: PT5M
+            medecinId: MED-004
+            escaladeeLe: '2026-11-30T16:37:02+01:00'
+        - name: echecNonAcquitte
+          summary: Prise en charge automatique en échec, alerte non acquittée
+          payload:
+            alerteId: ALR-000003
+            patientId: TN-0045678
+            niveau: URGENT
+            type: SPO2
+            message: SpO2 88 % < 90 %
+            horodatageAlerte: '2026-11-30T16:40:00+01:00'
+            workflowId: WF-000003
+            etatPriseEnCharge: ECHEC
+            delaiAcquittement: PT5M
+            medecinId: MED-004
+            escaladeeLe: '2026-11-30T16:45:03+01:00'
+
   schemas:
+    AlerteEscaladee:
+      type: object
+      additionalProperties: false
+      description: |
+        Alerte non acquittée dans le délai, escaladée vers un médecin (coordonnées lues par le consommateur dans
+        contracts/seed/medecins.json). Dates ISO 8601 avec décalage, à la seconde, fuseau Africa/Tunis.
+      required: [alerteId, patientId, niveau, type, message, horodatageAlerte, workflowId, etatPriseEnCharge,
+                 delaiAcquittement, medecinId, escaladeeLe]
+      properties:
+        alerteId: { type: string, pattern: '^ALR-\d{6}$' }
+        patientId: { type: string, pattern: '^TN-\d{7}$' }
+        niveau: { type: string, enum: [URGENT, CRITIQUE] }
+        type: { type: string, enum: [FREQUENCE_CARDIAQUE, SPO2, CHUTE] }
+        message: { type: string, description: Libellé de l'alerte. }
+        horodatageAlerte: { type: string, format: date-time, description: Instant de la mesure. }
+        workflowId: { type: string, pattern: '^WF-\d{6}$', description: Instance tracée (contracts/orchestrateur). }
+        etatPriseEnCharge: { type: string, enum: [TERMINE, AMBULANCE, ECHEC], description: État final du workflow. }
+        delaiAcquittement: { type: string, pattern: '^P', description: Délai écoulé sans acquittement (durée ISO 8601). }
+        medecinId: { type: string, pattern: '^MED-\d{3}$', description: Médecin prévenu (urgentiste de garde). }
+        escaladeeLe: { type: string, format: date-time }
+
     PriseEnChargeTerminee:
       type: object
       additionalProperties: false

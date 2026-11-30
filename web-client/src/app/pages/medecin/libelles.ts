@@ -1,4 +1,4 @@
-import { NiveauAlerte, NiveauRisque, StatutCouverture, TypeMesure } from '../../core/api/tableau-de-bord';
+import { NiveauAlerte, NiveauRisque, StatutAlerte, StatutCouverture, TypeMesure } from '../../core/api/tableau-de-bord';
 
 export const RISQUE: Record<NiveauRisque, string> = { FAIBLE: 'Faible', MOYEN: 'Moyen', ELEVE: 'Élevé' };
 export const NIVEAU: Record<NiveauAlerte, string> = { INFO: 'Info', URGENT: 'Urgent', CRITIQUE: 'Critique' };
@@ -6,6 +6,12 @@ export const MESURE: Record<TypeMesure, string> = {
   FREQUENCE_CARDIAQUE: 'Fréquence cardiaque',
   SPO2: 'SpO₂',
   CHUTE: 'Chute',
+};
+/** Suivi d'une alerte (P6.3, D57). */
+export const STATUT_ALERTE: Record<StatutAlerte, string> = {
+  A_ACQUITTER: 'À acquitter',
+  ESCALADEE: 'Escaladée',
+  ACQUITTEE: 'Acquittée',
 };
 export const COUVERTURE: Record<StatutCouverture, string> = {
   OUVERTS: 'Droits ouverts',

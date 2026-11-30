@@ -133,7 +133,4 @@ Objectif : le workflow complet fonctionne en version minimale avant d'enrichir q
 Le sujet autorise à ajouter des services, complexifier l'orchestration ou enrichir le client. Ordre de priorité convenu :
 
 - [x] P6.1 Service de notifications asynchrone (RabbitMQ) : l'orchestrateur publie, le service notifie médecin et famille (simulé)
-- [ ] P6.2 Annuaire de services (Eureka) : découverte dynamique par la gateway
-- [ ] P6.3 Orchestration enrichie : compensations, escalade si l'alerte n'est pas acquittée
-- [ ] P6.4 Service supplémentaire « Pharmacie » (stock, délivrance d'ordonnances)
-- [ ] P6.5 Client mobile (Ionic, réutilisation du code Angular)
+- [x] P6.3 Orchestration enrichie : compensations, escalade si l'alerte n'est pas acquittée

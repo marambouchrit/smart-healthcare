@@ -4,13 +4,16 @@ import { Observable, map } from 'rxjs';
 
 /*
  * Client du tableau de bord GraphQL (contrat : contracts/graphql/dashboard.graphqls), via la gateway.
- * Le client n'utilise que les requêtes (Query) ; les mutations sont réservées à l'orchestrateur (D5).
+ * Le client n'utilise que les requêtes (Query) ; les mutations sont réservées à l'orchestrateur (D5), sauf
+ * acquitterAlerte, envoyée quand le médecin prend une alerte en compte (P6.3, D57).
  */
 
 export type NiveauRisque = 'FAIBLE' | 'MOYEN' | 'ELEVE';
 export type NiveauAlerte = 'INFO' | 'URGENT' | 'CRITIQUE';
 export type TypeMesure = 'FREQUENCE_CARDIAQUE' | 'SPO2' | 'CHUTE';
 export type StatutCouverture = 'OUVERTS' | 'EXPIRES' | 'NON_AFFILIE';
+/** Suivi d'une alerte par l'équipe médicale (P6.3, D57). */
+export type StatutAlerte = 'A_ACQUITTER' | 'ESCALADEE' | 'ACQUITTEE';
 
 export interface ServiceHospitalierGql {
   code: string;
@@ -38,7 +41,17 @@ export interface Alerte {
   seuil: number;
   message: string;
   horodatage: string;
+  statut: StatutAlerte;
+  acquitteeLe: string | null;
+  /** Identifiant de connexion du compte qui a acquitté l'alerte. */
+  acquitteePar: string | null;
+  escaladeeLe: string | null;
+  /** Urgentiste de garde prévenu lors de l'escalade. */
+  escaladeeVers: Pick<MedecinGql, 'id' | 'nom' | 'prenom'> | null;
 }
+
+/** Champs de suivi renvoyés par acquitterAlerte. */
+export type SuiviAlerte = Pick<Alerte, 'id' | 'statut' | 'acquitteeLe' | 'acquitteePar' | 'escaladeeLe' | 'escaladeeVers'>;
 
 export interface Couverture {
   statut: StatutCouverture;
@@ -143,7 +156,10 @@ const DOSSIER = `
       medecinTraitant { id nom prenom specialite }
       couverture { statut codeVignette tauxRemboursement dateFin misAJourLe }
       dernieresConstantes { type valeur horodatage }
-      alertesRecentes(limite: 10) { id niveau type valeur seuil message horodatage }
+      alertesRecentes(limite: 10) {
+        id niveau type valeur seuil message horodatage
+        statut acquitteeLe acquitteePar escaladeeLe escaladeeVers { id nom prenom }
+      }
       traitementsEnCours { id medicament dosage posologie dateDebut dateFin prescripteur { id nom prenom specialite } }
       fichesUrgence(limite: 10) {
         id statutPriseEnCharge action identifiantRendezVous dateRendezVous commentaire creeeLe
@@ -160,6 +176,13 @@ const HISTORIQUE = `
         alertesParNiveau { niveau nombre }
         traitements { id }
       }
+    }
+  }`;
+
+const ACQUITTER = `
+  mutation Acquitter($id: ID!, $par: String!) {
+    acquitterAlerte(identifiantAlerte: $id, acquitteePar: $par) {
+      id statut acquitteeLe acquitteePar escaladeeLe escaladeeVers { id nom prenom }
     }
   }`;
 
@@ -185,6 +208,13 @@ export class TableauDeBordService {
       depuis: depuis || null,
       jusqua: jusqua || null,
     }).pipe(map((d) => d.patient?.historiqueSoins ?? null));
+  }
+
+  /** P6.3 : le médecin prend l'alerte en compte (idempotent : le premier acquittement est conservé). */
+  acquitter(alerteId: string, par: string): Observable<SuiviAlerte> {
+    return this.requete<{ acquitterAlerte: SuiviAlerte }>(ACQUITTER, { id: alerteId, par }).pipe(
+      map((d) => d.acquitterAlerte),
+    );
   }
 
   private requete<T>(query: string, variables?: Record<string, unknown>): Observable<T> {

@@ -31,6 +31,8 @@ notifications:
   # Contrat contracts/notifications/asyncapi.yaml
   exchange: smart-healthcare.prises-en-charge
   file: notifications.prises-en-charge
+  # Escalades des alertes non acquittées (P6.3, D57)
+  file-escalades: notifications.escalades
   exchange-rejets: smart-healthcare.prises-en-charge.dlx
   file-rejets: notifications.prises-en-charge.rejetes
   # Attente avant de remettre un message en file quand la base est indisponible (évite une boucle rapide)

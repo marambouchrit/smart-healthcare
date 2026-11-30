@@ -28,6 +28,7 @@ import tn.ginf.smarthealthcare.graphql.modele.Modele.Couverture;
 import tn.ginf.smarthealthcare.graphql.modele.Modele.FicheUrgence;
 import tn.ginf.smarthealthcare.graphql.modele.Modele.Medecin;
 import tn.ginf.smarthealthcare.graphql.modele.Modele.NiveauAlerte;
+import tn.ginf.smarthealthcare.graphql.modele.Modele.StatutAlerte;
 import tn.ginf.smarthealthcare.graphql.modele.Modele.NiveauRisque;
 import tn.ginf.smarthealthcare.graphql.modele.Modele.Patient;
 import tn.ginf.smarthealthcare.graphql.modele.Modele.ServiceHospitalier;
@@ -110,7 +111,9 @@ public class VueConsolidee {
 
     private final RowMapper<Alerte> alerteMapper = (rs, i) -> new Alerte(rs.getString("id"), rs.getString("patient_id"),
             NiveauAlerte.valueOf(rs.getString("niveau")), TypeMesure.valueOf(rs.getString("type")), rs.getDouble("valeur"),
-            rs.getDouble("seuil"), rs.getString("message"), instant(rs, "horodatage"));
+            rs.getDouble("seuil"), rs.getString("message"), instant(rs, "horodatage"),
+            StatutAlerte.valueOf(rs.getString("statut")), instant(rs, "acquittee_le"), rs.getString("acquittee_par"),
+            instant(rs, "escaladee_le"), rs.getString("escaladee_vers"));
 
     private final RowMapper<FicheUrgence> ficheMapper = (rs, i) -> new FicheUrgence("FIC-%06d".formatted(rs.getLong("id")),
             rs.getString("patient_id"), rs.getString("alerte_id"), StatutPriseEnCharge.valueOf(rs.getString("statut_prise_en_charge")),
@@ -180,6 +183,24 @@ public class VueConsolidee {
         return jdbc.update("INSERT INTO alerte (id, patient_id, niveau, type, valeur, seuil, message, horodatage) "
                         + "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING",
                 a.id(), a.patientId(), a.niveau().name(), a.type().name(), a.valeur(), a.seuil(), a.message(), a.horodatage()) == 1;
+    }
+
+    /**
+     * P6.3 : acquittement par un médecin (A_ACQUITTER ou ESCALADEE → ACQUITTEE) ; false si l'alerte était déjà
+     * acquittée (le premier acquittement est conservé).
+     */
+    public boolean acquitter(String alerteId, String par, OffsetDateTime le) {
+        return jdbc.update("UPDATE alerte SET statut = 'ACQUITTEE', acquittee_le = ?, acquittee_par = ? "
+                + "WHERE id = ? AND statut <> 'ACQUITTEE'", le, par, alerteId) == 1;
+    }
+
+    /**
+     * P6.3 : escalade vers un médecin, seulement si l'alerte est encore A_ACQUITTER (une seule requête : pas de course
+     * avec un acquittement simultané) ; false si elle était déjà acquittée ou escaladée.
+     */
+    public boolean escalader(String alerteId, String medecinId, OffsetDateTime le) {
+        return jdbc.update("UPDATE alerte SET statut = 'ESCALADEE', escaladee_le = ?, escaladee_vers = ? "
+                + "WHERE id = ? AND statut = 'A_ACQUITTER'", le, medecinId, alerteId) == 1;
     }
 
     /** Insère la fiche et renvoie sa version enregistrée, avec l'identifiant FIC-xxxxxx attribué par la base. */

@@ -14,7 +14,9 @@ import tn.ginf.smarthealthcare.notifications.domaine.Referentiel.Patient;
  * Qui prévenir et avec quel texte (D56, contracts/notifications/README.md) :
  * <ul>
  *   <li>le médecin traitant, par e-mail, pour chaque workflow terminé (TERMINE, AMBULANCE, ECHEC) ;</li>
- *   <li>le contact familial, par SMS, si l'alerte est CRITIQUE ou si une ambulance a été envoyée.</li>
+ *   <li>le contact familial, par SMS, si l'alerte est CRITIQUE ou si une ambulance a été envoyée ;</li>
+ *   <li>P6.3 (D57) : alerte non acquittée dans le délai → le médecin désigné (urgentiste de garde), par e-mail et
+ *       par SMS.</li>
  * </ul>
  * Règle pure (aucun accès réseau ni base) : testable sans infrastructure.
  */
@@ -55,6 +57,35 @@ public class RegleDestinataires {
                     Canal.SMS, contact.telephone(), texteFamille(m, patient)));
         }
         return liste;
+    }
+
+    /** P6.3 : escalade — e-mail et SMS au médecin désigné par l'orchestrateur (coordonnées du seed). */
+    public List<NotificationAEnvoyer> destinataires(AlerteEscaladee m) {
+        Patient patient = referentiel.patient(m.patientId())
+                .orElseThrow(() -> new MessageInvalideException("patient inconnu du référentiel : " + m.patientId()));
+        var medecin = referentiel.medecin(m.medecinId())
+                .orElseThrow(() -> new MessageInvalideException("médecin inconnu du référentiel : " + m.medecinId()));
+        String texte = texteEscalade(m, patient);
+        return List.of(
+                new NotificationAEnvoyer(TypeDestinataire.MEDECIN, medecin.id(), medecin.nomComplet(), null, Canal.EMAIL,
+                        medecin.email(), texte),
+                new NotificationAEnvoyer(TypeDestinataire.MEDECIN, medecin.id(), medecin.nomComplet(), null, Canal.SMS,
+                        medecin.telephone(), texte));
+    }
+
+    String texteEscalade(AlerteEscaladee m, Patient p) {
+        String suite = switch (m.etatPriseEnCharge()) {
+            case "TERMINE" -> "";
+            case "AMBULANCE" -> " Ambulance envoyée au domicile.";
+            default -> " Prise en charge automatique en échec.";
+        };
+        return "ESCALADE : alerte " + m.niveau() + " non acquittée depuis " + duree(m.delaiAcquittement()) + " pour "
+                + p.nomComplet() + " (" + p.id() + ") : " + m.message() + "." + suite + " Merci d'intervenir.";
+    }
+
+    /** « 5 min », « 30 s ». */
+    static String duree(java.time.Duration d) {
+        return d.toSeconds() % 60 == 0 ? d.toMinutes() + " min" : d.toSeconds() + " s";
     }
 
     String texteMedecin(PriseEnChargeTerminee m, Patient p) {

@@ -65,7 +65,7 @@ public record PriseEnChargeTerminee(String alerteId, String patientId, String ni
         return m;
     }
 
-    private static String texte(JsonNode n, String champ, boolean obligatoire) {
+    static String texte(JsonNode n, String champ, boolean obligatoire) {
         JsonNode v = n.get(champ);
         if (v == null || v.isNull()) {
             if (obligatoire) {
@@ -87,7 +87,7 @@ public record PriseEnChargeTerminee(String alerteId, String patientId, String ni
         return v.asBoolean();
     }
 
-    private static OffsetDateTime date(JsonNode n, String champ, boolean obligatoire) {
+    static OffsetDateTime date(JsonNode n, String champ, boolean obligatoire) {
         String t = texte(n, champ, obligatoire);
         if (t == null) {
             return null;
@@ -99,14 +99,14 @@ public record PriseEnChargeTerminee(String alerteId, String patientId, String ni
         }
     }
 
-    private static String motif(String v, String regex, String champ) {
+    static String motif(String v, String regex, String champ) {
         if (!v.matches(regex)) {
             throw new MessageInvalideException("champ « " + champ + " » invalide : " + v);
         }
         return v;
     }
 
-    private static String parmi(String v, Set<String> valeurs, String champ) {
+    static String parmi(String v, Set<String> valeurs, String champ) {
         if (!valeurs.contains(v)) {
             throw new MessageInvalideException("champ « " + champ + " » invalide : " + v);
         }

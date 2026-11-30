@@ -3,7 +3,8 @@
   Workflow « prise en charge automatisée d'une alerte médicale à domicile » (sujet, partie A ; P5.6, D9).
   BPMN 2.0 de documentation : le processus est exécuté par le code de l'orchestrateur (WorkflowAlerte, D9),
   pas par un moteur BPMN. S'ouvre dans Camunda Modeler ou sur https://demo.bpmn.io.
-  Règles : D25 (droits CNAM), D52 (à régulariser), D53 (ambulance), D54 (délais, essais, trace), contracts/sse.
+  Règles : D25 (droits CNAM), D52 (à régulariser), D53 (ambulance), D54 (délais, essais, trace), contracts/sse,
+  D56 (notifications RabbitMQ, P6.1), D57 (compensation du rendez-vous et escalade des alertes non acquittées, P6.3).
 -->
 <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
                   xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
@@ -20,6 +21,7 @@
     <bpmn:participant id="Participant_Portail" name="Portail &amp; rendez-vous — REST" />
     <bpmn:participant id="Participant_TableauDeBord" name="Tableau de bord — GraphQL" />
     <bpmn:participant id="Participant_ClientWeb" name="Client web du médecin (flux SSE /events via la gateway)" />
+    <bpmn:participant id="Participant_Notifications" name="RabbitMQ → service Notifications (AMQP, asynchrone)" />
 
     <bpmn:messageFlow id="Message_Alerte" name="SuivreAlertes (URGENT, CRITIQUE)" sourceRef="Participant_Telemetrie" targetRef="Start_Alerte" />
     <bpmn:messageFlow id="Message_SseAlerte" name="événement « alerte »" sourceRef="Task_DiffuserAlerte" targetRef="Participant_ClientWeb" />
@@ -30,11 +32,21 @@
     <bpmn:messageFlow id="Message_Fiche" name="creerFicheUrgence" sourceRef="Task_Fiche" targetRef="Participant_TableauDeBord" />
     <bpmn:messageFlow id="Message_SseResultat" name="« prise-en-charge » TERMINE / AMBULANCE" sourceRef="Task_DiffuserResultat" targetRef="Participant_ClientWeb" />
     <bpmn:messageFlow id="Message_SseEchec" name="« prise-en-charge » ECHEC" sourceRef="Task_DiffuserEchec" targetRef="Participant_ClientWeb" />
+    <bpmn:messageFlow id="Message_Notification" name="PriseEnChargeTerminee" sourceRef="Task_Notifier" targetRef="Participant_Notifications" />
+    <bpmn:messageFlow id="Message_NotificationEchec" name="PriseEnChargeTerminee (echec)" sourceRef="Task_NotifierEchec" targetRef="Participant_Notifications" />
+    <bpmn:messageFlow id="Message_AnnulerRdv" name="DELETE /api/rendez-vous/{id}" sourceRef="Task_AnnulerRdv" targetRef="Participant_Portail" />
+    <bpmn:messageFlow id="Message_Escalader" name="escaladerAlerte (MED-004)" sourceRef="Task_Controle" targetRef="Participant_TableauDeBord" />
+    <bpmn:messageFlow id="Message_SseEscalade" name="événement « escalade »" sourceRef="Task_Escalader" targetRef="Participant_ClientWeb" />
+    <bpmn:messageFlow id="Message_AlerteEscaladee" name="AlerteEscaladee" sourceRef="Task_Escalader" targetRef="Participant_Notifications" />
 
     <bpmn:textAnnotation id="Annotation_Robustesse">
       <bpmn:text>Chaque appel de service : délais 2 s / 5 s, jusqu'à 3 essais sûrs (D54), étape tracée dans la base orchestrator (GET /orchestrator/workflows)</bpmn:text>
     </bpmn:textAnnotation>
     <bpmn:association id="Association_Robustesse" sourceRef="Annotation_Robustesse" targetRef="Task_Droits" />
+    <bpmn:textAnnotation id="Annotation_Acquittement">
+      <bpmn:text>Pendant le délai, le médecin peut acquitter l'alerte dans le client web (mutation GraphQL acquitterAlerte). Échéance conservée en base : reprise après redémarrage ; panne → nouvel essai 30 s plus tard</bpmn:text>
+    </bpmn:textAnnotation>
+    <bpmn:association id="Association_Acquittement" sourceRef="Annotation_Acquittement" targetRef="Timer_Acquittement" />
   </bpmn:collaboration>
 
   <bpmn:process id="Process_PriseEnCharge" name="Prise en charge automatisée d'une alerte médicale" isExecutable="false">
@@ -102,14 +114,61 @@
       <bpmn:outgoing>Flow_14</bpmn:outgoing>
     </bpmn:serviceTask>
 
-    <bpmn:sendTask id="Task_DiffuserResultat" name="Diffuser la prise en charge (SSE)">
+    <bpmn:sendTask id="Task_Notifier" name="Publier la fin du workflow (RabbitMQ)">
       <bpmn:incoming>Flow_14</bpmn:incoming>
+      <bpmn:outgoing>Flow_Notifier</bpmn:outgoing>
+    </bpmn:sendTask>
+
+    <bpmn:sendTask id="Task_DiffuserResultat" name="Diffuser la prise en charge (SSE)">
+      <bpmn:incoming>Flow_Notifier</bpmn:incoming>
       <bpmn:outgoing>Flow_15</bpmn:outgoing>
     </bpmn:sendTask>
 
-    <bpmn:endEvent id="End_PrisEnCharge" name="Patient pris en charge (TERMINE ou AMBULANCE)">
+    <!-- P6.3 (D57) : suivi de l'alerte par l'équipe médicale, quel que soit l'état de la prise en charge -->
+    <bpmn:exclusiveGateway id="Gateway_FusionSuivi">
       <bpmn:incoming>Flow_15</bpmn:incoming>
+      <bpmn:incoming>Flow_AlerteEnregistree</bpmn:incoming>
+      <bpmn:outgoing>Flow_Suivi</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <bpmn:intermediateCatchEvent id="Timer_Acquittement" name="Délai d'acquittement écoulé (5 min)">
+      <bpmn:incoming>Flow_Suivi</bpmn:incoming>
+      <bpmn:outgoing>Flow_Echeance</bpmn:outgoing>
+      <bpmn:timerEventDefinition id="TimerDef_Acquittement">
+        <bpmn:timeDuration>PT5M</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+    </bpmn:intermediateCatchEvent>
+
+    <bpmn:serviceTask id="Task_Controle" name="Escalader si l'alerte n'est pas acquittée (GraphQL)">
+      <bpmn:incoming>Flow_Echeance</bpmn:incoming>
+      <bpmn:outgoing>Flow_Controle</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:exclusiveGateway id="Gateway_Acquittee" name="Acquittée ?">
+      <bpmn:incoming>Flow_Controle</bpmn:incoming>
+      <bpmn:outgoing>Flow_Acquittee</bpmn:outgoing>
+      <bpmn:outgoing>Flow_Escaladee</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <bpmn:endEvent id="End_Acquittee" name="Alerte acquittée à temps">
+      <bpmn:incoming>Flow_Acquittee</bpmn:incoming>
     </bpmn:endEvent>
+
+    <bpmn:sendTask id="Task_Escalader" name="Prévenir l'urgentiste de garde (RabbitMQ, SSE)">
+      <bpmn:incoming>Flow_Escaladee</bpmn:incoming>
+      <bpmn:outgoing>Flow_Escalade</bpmn:outgoing>
+    </bpmn:sendTask>
+
+    <bpmn:endEvent id="End_Escalade" name="Alerte escaladée">
+      <bpmn:incoming>Flow_Escalade</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <!-- P6.3 (D57) : compensation (saga) du rendez-vous réservé -->
+    <bpmn:boundaryEvent id="Compensation_Urgence" name="compensation" attachedToRef="Task_Urgence">
+      <bpmn:compensateEventDefinition id="CompensateDef_Urgence" />
+    </bpmn:boundaryEvent>
+    <bpmn:serviceTask id="Task_AnnulerRdv" name="Annuler le rendez-vous (REST)" isForCompensation="true" />
+    <bpmn:association id="Association_Compensation" associationDirection="One" sourceRef="Compensation_Urgence" targetRef="Task_AnnulerRdv" />
 
     <!-- Échec d'une étape après les essais prévus (D54) : workflow ECHEC -->
     <bpmn:boundaryEvent id="Erreur_Droits" name="SOAP indisponible" attachedToRef="Task_Droits">
@@ -133,17 +192,34 @@
       <bpmn:errorEventDefinition id="ErrorDef_Fiche" errorRef="Error_ServiceIndisponible" />
     </bpmn:boundaryEvent>
 
-    <bpmn:sendTask id="Task_DiffuserEchec" name="Diffuser l'échec (SSE)">
+    <bpmn:intermediateThrowEvent id="Throw_Compensation" name="Annuler le rendez-vous réservé (s'il existe)">
       <bpmn:incoming>Flow_ErreurDroits</bpmn:incoming>
       <bpmn:incoming>Flow_ErreurUrgence</bpmn:incoming>
       <bpmn:incoming>Flow_ErreurAmbulance</bpmn:incoming>
       <bpmn:incoming>Flow_ErreurTableauDeBord</bpmn:incoming>
       <bpmn:incoming>Flow_ErreurFiche</bpmn:incoming>
+      <bpmn:outgoing>Flow_Compense</bpmn:outgoing>
+      <bpmn:compensateEventDefinition id="CompensateDef_Throw" activityRef="Task_Urgence" waitForCompletion="true" />
+    </bpmn:intermediateThrowEvent>
+
+    <bpmn:sendTask id="Task_NotifierEchec" name="Publier l'échec (RabbitMQ)">
+      <bpmn:incoming>Flow_Compense</bpmn:incoming>
+      <bpmn:outgoing>Flow_NotifierEchec</bpmn:outgoing>
+    </bpmn:sendTask>
+
+    <bpmn:sendTask id="Task_DiffuserEchec" name="Diffuser l'échec (SSE)">
+      <bpmn:incoming>Flow_NotifierEchec</bpmn:incoming>
       <bpmn:outgoing>Flow_Echec</bpmn:outgoing>
     </bpmn:sendTask>
 
-    <bpmn:endEvent id="End_Echec" name="Échec tracé (ECHEC)">
+    <bpmn:exclusiveGateway id="Gateway_AlerteEnregistree" name="Alerte au tableau de bord ?">
       <bpmn:incoming>Flow_Echec</bpmn:incoming>
+      <bpmn:outgoing>Flow_AlerteEnregistree</bpmn:outgoing>
+      <bpmn:outgoing>Flow_AlerteAbsente</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <bpmn:endEvent id="End_Echec" name="Échec tracé (ECHEC)">
+      <bpmn:incoming>Flow_AlerteAbsente</bpmn:incoming>
     </bpmn:endEvent>
 
     <bpmn:sequenceFlow id="Flow_1" sourceRef="Start_Alerte" targetRef="Task_DiffuserAlerte" />
@@ -159,14 +235,25 @@
     <bpmn:sequenceFlow id="Flow_11" sourceRef="Task_Ambulance" targetRef="Gateway_FusionAction" />
     <bpmn:sequenceFlow id="Flow_12" sourceRef="Gateway_FusionAction" targetRef="Task_TableauDeBord" />
     <bpmn:sequenceFlow id="Flow_13" sourceRef="Task_TableauDeBord" targetRef="Task_Fiche" />
-    <bpmn:sequenceFlow id="Flow_14" sourceRef="Task_Fiche" targetRef="Task_DiffuserResultat" />
-    <bpmn:sequenceFlow id="Flow_15" sourceRef="Task_DiffuserResultat" targetRef="End_PrisEnCharge" />
-    <bpmn:sequenceFlow id="Flow_ErreurDroits" sourceRef="Erreur_Droits" targetRef="Task_DiffuserEchec" />
-    <bpmn:sequenceFlow id="Flow_ErreurUrgence" sourceRef="Erreur_Urgence" targetRef="Task_DiffuserEchec" />
-    <bpmn:sequenceFlow id="Flow_ErreurAmbulance" sourceRef="Erreur_Ambulance" targetRef="Task_DiffuserEchec" />
-    <bpmn:sequenceFlow id="Flow_ErreurTableauDeBord" sourceRef="Erreur_TableauDeBord" targetRef="Task_DiffuserEchec" />
-    <bpmn:sequenceFlow id="Flow_ErreurFiche" sourceRef="Erreur_Fiche" targetRef="Task_DiffuserEchec" />
-    <bpmn:sequenceFlow id="Flow_Echec" sourceRef="Task_DiffuserEchec" targetRef="End_Echec" />
+    <bpmn:sequenceFlow id="Flow_14" sourceRef="Task_Fiche" targetRef="Task_Notifier" />
+    <bpmn:sequenceFlow id="Flow_Notifier" sourceRef="Task_Notifier" targetRef="Task_DiffuserResultat" />
+    <bpmn:sequenceFlow id="Flow_15" sourceRef="Task_DiffuserResultat" targetRef="Gateway_FusionSuivi" />
+    <bpmn:sequenceFlow id="Flow_Suivi" sourceRef="Gateway_FusionSuivi" targetRef="Timer_Acquittement" />
+    <bpmn:sequenceFlow id="Flow_Echeance" sourceRef="Timer_Acquittement" targetRef="Task_Controle" />
+    <bpmn:sequenceFlow id="Flow_Controle" sourceRef="Task_Controle" targetRef="Gateway_Acquittee" />
+    <bpmn:sequenceFlow id="Flow_Acquittee" name="ACQUITTEE" sourceRef="Gateway_Acquittee" targetRef="End_Acquittee" />
+    <bpmn:sequenceFlow id="Flow_Escaladee" name="ESCALADEE" sourceRef="Gateway_Acquittee" targetRef="Task_Escalader" />
+    <bpmn:sequenceFlow id="Flow_Escalade" sourceRef="Task_Escalader" targetRef="End_Escalade" />
+    <bpmn:sequenceFlow id="Flow_ErreurDroits" sourceRef="Erreur_Droits" targetRef="Throw_Compensation" />
+    <bpmn:sequenceFlow id="Flow_ErreurUrgence" sourceRef="Erreur_Urgence" targetRef="Throw_Compensation" />
+    <bpmn:sequenceFlow id="Flow_ErreurAmbulance" sourceRef="Erreur_Ambulance" targetRef="Throw_Compensation" />
+    <bpmn:sequenceFlow id="Flow_ErreurTableauDeBord" sourceRef="Erreur_TableauDeBord" targetRef="Throw_Compensation" />
+    <bpmn:sequenceFlow id="Flow_ErreurFiche" sourceRef="Erreur_Fiche" targetRef="Throw_Compensation" />
+    <bpmn:sequenceFlow id="Flow_Compense" sourceRef="Throw_Compensation" targetRef="Task_NotifierEchec" />
+    <bpmn:sequenceFlow id="Flow_NotifierEchec" sourceRef="Task_NotifierEchec" targetRef="Task_DiffuserEchec" />
+    <bpmn:sequenceFlow id="Flow_Echec" sourceRef="Task_DiffuserEchec" targetRef="Gateway_AlerteEnregistree" />
+    <bpmn:sequenceFlow id="Flow_AlerteEnregistree" name="oui" sourceRef="Gateway_AlerteEnregistree" targetRef="Gateway_FusionSuivi" />
+    <bpmn:sequenceFlow id="Flow_AlerteAbsente" name="non" sourceRef="Gateway_AlerteEnregistree" targetRef="End_Echec" />
   </bpmn:process>
 
   <bpmn:error id="Error_ServiceIndisponible" name="Service indisponible après les essais prévus" errorCode="SERVICE_INDISPONIBLE" />
@@ -175,7 +262,7 @@
     <bpmndi:BPMNPlane id="Plane_PriseEnCharge" bpmnElement="Collaboration_PriseEnCharge">
       <!-- Participants -->
       <bpmndi:BPMNShape id="Participant_Orchestrateur_di" bpmnElement="Participant_Orchestrateur" isHorizontal="true">
-        <dc:Bounds x="100" y="180" width="2180" height="400" />
+        <dc:Bounds x="100" y="180" width="3100" height="400" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Participant_Telemetrie_di" bpmnElement="Participant_Telemetrie" isHorizontal="true">
         <dc:Bounds x="100" y="40" width="200" height="60" />
@@ -187,10 +274,13 @@
         <dc:Bounds x="900" y="40" width="480" height="60" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Participant_TableauDeBord_di" bpmnElement="Participant_TableauDeBord" isHorizontal="true">
-        <dc:Bounds x="1440" y="40" width="340" height="60" />
+        <dc:Bounds x="1440" y="40" width="1400" height="60" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Participant_ClientWeb_di" bpmnElement="Participant_ClientWeb" isHorizontal="true">
-        <dc:Bounds x="100" y="620" width="2180" height="60" />
+        <dc:Bounds x="100" y="620" width="3100" height="60" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Participant_Notifications_di" bpmnElement="Participant_Notifications" isHorizontal="true">
+        <dc:Bounds x="1700" y="720" width="1500" height="60" />
       </bpmndi:BPMNShape>
 
       <!-- Nœuds du processus -->
@@ -233,20 +323,66 @@
       <bpmndi:BPMNShape id="Task_Fiche_di" bpmnElement="Task_Fiche">
         <dc:Bounds x="1630" y="260" width="120" height="80" />
       </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="Task_DiffuserResultat_di" bpmnElement="Task_DiffuserResultat">
+      <bpmndi:BPMNShape id="Task_Notifier_di" bpmnElement="Task_Notifier">
         <dc:Bounds x="1790" y="260" width="120" height="80" />
       </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="End_PrisEnCharge_di" bpmnElement="End_PrisEnCharge">
-        <dc:Bounds x="1952" y="282" width="36" height="36" />
-        <bpmndi:BPMNLabel><dc:Bounds x="1925" y="325" width="90" height="40" /></bpmndi:BPMNLabel>
+      <bpmndi:BPMNShape id="Task_DiffuserResultat_di" bpmnElement="Task_DiffuserResultat">
+        <dc:Bounds x="1950" y="260" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Gateway_FusionSuivi_di" bpmnElement="Gateway_FusionSuivi" isMarkerVisible="true">
+        <dc:Bounds x="2510" y="275" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Timer_Acquittement_di" bpmnElement="Timer_Acquittement">
+        <dc:Bounds x="2612" y="282" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="2585" y="325" width="90" height="27" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_Controle_di" bpmnElement="Task_Controle">
+        <dc:Bounds x="2690" y="260" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Gateway_Acquittee_di" bpmnElement="Gateway_Acquittee" isMarkerVisible="true">
+        <dc:Bounds x="2860" y="275" width="50" height="50" />
+        <bpmndi:BPMNLabel><dc:Bounds x="2857" y="245" width="56" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_Acquittee_di" bpmnElement="End_Acquittee">
+        <dc:Bounds x="3062" y="282" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="3040" y="325" width="80" height="27" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_Escalader_di" bpmnElement="Task_Escalader">
+        <dc:Bounds x="2940" y="380" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_Escalade_di" bpmnElement="End_Escalade">
+        <dc:Bounds x="3122" y="402" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="3100" y="445" width="80" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Throw_Compensation_di" bpmnElement="Throw_Compensation">
+        <dc:Bounds x="2112" y="482" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="2080" y="525" width="100" height="40" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_NotifierEchec_di" bpmnElement="Task_NotifierEchec">
+        <dc:Bounds x="2190" y="460" width="120" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Task_DiffuserEchec_di" bpmnElement="Task_DiffuserEchec">
-        <dc:Bounds x="2010" y="460" width="120" height="80" />
+        <dc:Bounds x="2350" y="460" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Gateway_AlerteEnregistree_di" bpmnElement="Gateway_AlerteEnregistree" isMarkerVisible="true">
+        <dc:Bounds x="2510" y="475" width="50" height="50" />
+        <bpmndi:BPMNLabel><dc:Bounds x="2570" y="530" width="90" height="27" /></bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="End_Echec_di" bpmnElement="End_Echec">
-        <dc:Bounds x="2172" y="482" width="36" height="36" />
-        <bpmndi:BPMNLabel><dc:Bounds x="2150" y="525" width="80" height="27" /></bpmndi:BPMNLabel>
+        <dc:Bounds x="2662" y="482" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="2640" y="445" width="80" height="27" /></bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Compensation_Urgence_di" bpmnElement="Compensation_Urgence">
+        <dc:Bounds x="1034" y="242" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1060" y="230" width="70" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_AnnulerRdv_di" bpmnElement="Task_AnnulerRdv">
+        <dc:Bounds x="1100" y="186" width="110" height="54" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Association_Compensation_di" bpmnElement="Association_Compensation">
+        <di:waypoint x="1066" y="250" />
+        <di:waypoint x="1100" y="226" />
+      </bpmndi:BPMNEdge>
 
       <!-- Événements d'erreur attachés (bord inférieur des tâches) -->
       <bpmndi:BPMNShape id="Erreur_Droits_di" bpmnElement="Erreur_Droits">
@@ -277,6 +413,13 @@
         <di:waypoint x="610" y="170" />
         <di:waypoint x="540" y="262" />
       </bpmndi:BPMNEdge>
+      <bpmndi:BPMNShape id="Annotation_Acquittement_di" bpmnElement="Annotation_Acquittement">
+        <dc:Bounds x="2880" y="108" width="300" height="62" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Association_Acquittement_di" bpmnElement="Association_Acquittement">
+        <di:waypoint x="2890" y="170" />
+        <di:waypoint x="2640" y="284" />
+      </bpmndi:BPMNEdge>
 
       <!-- Flux de séquence -->
       <bpmndi:BPMNEdge id="Flow_1_di" bpmnElement="Flow_1"><di:waypoint x="206" y="300" /><di:waypoint x="250" y="300" /></bpmndi:BPMNEdge>
@@ -305,13 +448,36 @@
       <bpmndi:BPMNEdge id="Flow_12_di" bpmnElement="Flow_12"><di:waypoint x="1430" y="300" /><di:waypoint x="1470" y="300" /></bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_13_di" bpmnElement="Flow_13"><di:waypoint x="1590" y="300" /><di:waypoint x="1630" y="300" /></bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_14_di" bpmnElement="Flow_14"><di:waypoint x="1750" y="300" /><di:waypoint x="1790" y="300" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="Flow_15_di" bpmnElement="Flow_15"><di:waypoint x="1910" y="300" /><di:waypoint x="1952" y="300" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="Flow_ErreurDroits_di" bpmnElement="Flow_ErreurDroits"><di:waypoint x="480" y="358" /><di:waypoint x="480" y="500" /><di:waypoint x="2010" y="500" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="Flow_ErreurUrgence_di" bpmnElement="Flow_ErreurUrgence"><di:waypoint x="1010" y="358" /><di:waypoint x="1010" y="500" /><di:waypoint x="2010" y="500" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="Flow_ErreurAmbulance_di" bpmnElement="Flow_ErreurAmbulance"><di:waypoint x="1280" y="478" /><di:waypoint x="1280" y="500" /><di:waypoint x="2010" y="500" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="Flow_ErreurTableauDeBord_di" bpmnElement="Flow_ErreurTableauDeBord"><di:waypoint x="1530" y="358" /><di:waypoint x="1530" y="500" /><di:waypoint x="2010" y="500" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="Flow_ErreurFiche_di" bpmnElement="Flow_ErreurFiche"><di:waypoint x="1690" y="358" /><di:waypoint x="1690" y="500" /><di:waypoint x="2010" y="500" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="Flow_Echec_di" bpmnElement="Flow_Echec"><di:waypoint x="2130" y="500" /><di:waypoint x="2172" y="500" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Notifier_di" bpmnElement="Flow_Notifier"><di:waypoint x="1910" y="300" /><di:waypoint x="1950" y="300" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_15_di" bpmnElement="Flow_15"><di:waypoint x="2070" y="300" /><di:waypoint x="2510" y="300" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Suivi_di" bpmnElement="Flow_Suivi"><di:waypoint x="2560" y="300" /><di:waypoint x="2612" y="300" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Echeance_di" bpmnElement="Flow_Echeance"><di:waypoint x="2648" y="300" /><di:waypoint x="2690" y="300" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Controle_di" bpmnElement="Flow_Controle"><di:waypoint x="2810" y="300" /><di:waypoint x="2860" y="300" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Acquittee_di" bpmnElement="Flow_Acquittee">
+        <di:waypoint x="2910" y="300" /><di:waypoint x="3062" y="300" />
+        <bpmndi:BPMNLabel><dc:Bounds x="2950" y="282" width="66" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Escaladee_di" bpmnElement="Flow_Escaladee">
+        <di:waypoint x="2885" y="325" /><di:waypoint x="2885" y="420" /><di:waypoint x="2940" y="420" />
+        <bpmndi:BPMNLabel><dc:Bounds x="2810" y="430" width="66" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Escalade_di" bpmnElement="Flow_Escalade"><di:waypoint x="3060" y="420" /><di:waypoint x="3122" y="420" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_ErreurDroits_di" bpmnElement="Flow_ErreurDroits"><di:waypoint x="480" y="358" /><di:waypoint x="480" y="500" /><di:waypoint x="2112" y="500" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_ErreurUrgence_di" bpmnElement="Flow_ErreurUrgence"><di:waypoint x="1010" y="358" /><di:waypoint x="1010" y="500" /><di:waypoint x="2112" y="500" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_ErreurAmbulance_di" bpmnElement="Flow_ErreurAmbulance"><di:waypoint x="1280" y="478" /><di:waypoint x="1280" y="500" /><di:waypoint x="2112" y="500" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_ErreurTableauDeBord_di" bpmnElement="Flow_ErreurTableauDeBord"><di:waypoint x="1530" y="358" /><di:waypoint x="1530" y="500" /><di:waypoint x="2112" y="500" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_ErreurFiche_di" bpmnElement="Flow_ErreurFiche"><di:waypoint x="1690" y="358" /><di:waypoint x="1690" y="500" /><di:waypoint x="2112" y="500" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Compense_di" bpmnElement="Flow_Compense"><di:waypoint x="2148" y="500" /><di:waypoint x="2190" y="500" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_NotifierEchec_di" bpmnElement="Flow_NotifierEchec"><di:waypoint x="2310" y="500" /><di:waypoint x="2350" y="500" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Echec_di" bpmnElement="Flow_Echec"><di:waypoint x="2470" y="500" /><di:waypoint x="2510" y="500" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_AlerteEnregistree_di" bpmnElement="Flow_AlerteEnregistree">
+        <di:waypoint x="2535" y="475" /><di:waypoint x="2535" y="325" />
+        <bpmndi:BPMNLabel><dc:Bounds x="2541" y="392" width="18" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_AlerteAbsente_di" bpmnElement="Flow_AlerteAbsente">
+        <di:waypoint x="2560" y="500" /><di:waypoint x="2662" y="500" />
+        <bpmndi:BPMNLabel><dc:Bounds x="2600" y="482" width="20" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
 
       <!-- Flux de messages -->
       <bpmndi:BPMNEdge id="Message_Alerte_di" bpmnElement="Message_Alerte"><di:waypoint x="188" y="100" /><di:waypoint x="188" y="282" /></bpmndi:BPMNEdge>
@@ -321,8 +487,14 @@
       <bpmndi:BPMNEdge id="Message_Ambulance_di" bpmnElement="Message_Ambulance"><di:waypoint x="1280" y="380" /><di:waypoint x="1280" y="100" /></bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Message_Tdb_di" bpmnElement="Message_Tdb"><di:waypoint x="1530" y="260" /><di:waypoint x="1530" y="100" /></bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Message_Fiche_di" bpmnElement="Message_Fiche"><di:waypoint x="1690" y="260" /><di:waypoint x="1690" y="100" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="Message_SseResultat_di" bpmnElement="Message_SseResultat"><di:waypoint x="1850" y="340" /><di:waypoint x="1850" y="620" /></bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="Message_SseEchec_di" bpmnElement="Message_SseEchec"><di:waypoint x="2070" y="540" /><di:waypoint x="2070" y="620" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Message_SseResultat_di" bpmnElement="Message_SseResultat"><di:waypoint x="2010" y="340" /><di:waypoint x="2010" y="620" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Message_SseEchec_di" bpmnElement="Message_SseEchec"><di:waypoint x="2410" y="540" /><di:waypoint x="2410" y="620" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Message_Notification_di" bpmnElement="Message_Notification"><di:waypoint x="1850" y="340" /><di:waypoint x="1850" y="720" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Message_NotificationEchec_di" bpmnElement="Message_NotificationEchec"><di:waypoint x="2250" y="540" /><di:waypoint x="2250" y="720" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Message_AnnulerRdv_di" bpmnElement="Message_AnnulerRdv"><di:waypoint x="1155" y="186" /><di:waypoint x="1155" y="100" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Message_Escalader_di" bpmnElement="Message_Escalader"><di:waypoint x="2750" y="260" /><di:waypoint x="2750" y="100" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Message_SseEscalade_di" bpmnElement="Message_SseEscalade"><di:waypoint x="2980" y="460" /><di:waypoint x="2980" y="620" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Message_AlerteEscaladee_di" bpmnElement="Message_AlerteEscaladee"><di:waypoint x="3020" y="460" /><di:waypoint x="3020" y="720" /></bpmndi:BPMNEdge>
     </bpmndi:BPMNPlane>
   </bpmndi:BPMNDiagram>
 </bpmn:definitions>

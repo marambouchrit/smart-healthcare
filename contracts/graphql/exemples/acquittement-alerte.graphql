@@ -1,0 +1,15 @@
+# P6.3 (D57) : mutation envoyée par le client web quand le médecin clique « Acquitter »
+mutation AcquitterAlerte($id: ID!, $par: String!) {
+  acquitterAlerte(identifiantAlerte: $id, acquitteePar: $par) {
+    id statut acquitteeLe acquitteePar escaladeeLe escaladeeVers { id nom prenom }
+  }
+}
+
+# Alertes d'un patient avec leur suivi (fiche patient du médecin)
+query SuiviAlertes {
+  patient(id: "TN-0012345") {
+    alertesRecentes(limite: 10) {
+      id niveau message horodatage statut acquitteeLe acquitteePar escaladeeLe escaladeeVers { id nom prenom }
+    }
+  }
+}

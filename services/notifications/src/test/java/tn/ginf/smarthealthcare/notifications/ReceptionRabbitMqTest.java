@@ -99,6 +99,40 @@ class ReceptionRabbitMqTest {
     void topologieDuContratDeclaree() {
         assertThat(admin.getQueueInfo("notifications.prises-en-charge")).isNotNull();
         assertThat(admin.getQueueInfo("notifications.prises-en-charge.rejetes")).isNotNull();
+        assertThat(admin.getQueueInfo("notifications.escalades")).isNotNull();
+    }
+
+    /** P6.3 (D57) : message AlerteEscaladee → e-mail et SMS à l'urgentiste, à côté des notifications de fin. */
+    @Test
+    void escaladeUrgentistePrevenuSansDoublon() throws Exception {
+        publier(MessagesDuContratTest.exemplesDuContrat().get(0));                // ALR-000001 TERMINE : médecin + famille
+        attendre(() -> notifications("ALR-000001") == 2, "notifications de fin");
+        ObjectNode escalade = MessagesDuContratTest.exemplesEscalade().get(0);    // ALR-000001, MED-004
+        Message m = MessageBuilder.withBody(json.writeValueAsBytes(escalade)).setContentType("application/json")
+                .setDeliveryMode(MessageDeliveryMode.PERSISTENT).build();
+        rabbit.send(EXCHANGE, "alerte.escaladee", m);
+        rabbit.send(EXCHANGE, "alerte.escaladee", m);                            // republiée après une panne
+        attendre(() -> notifications("ALR-000001") == 4, "notifications d'escalade");
+        Thread.sleep(500);
+        assertThat(notifications("ALR-000001")).isEqualTo(4);
+
+        mvc.perform(get("/notifications").param("alerteId", "ALR-000001"))
+                .andExpect(jsonPath("$.length()").value(4))
+                .andExpect(jsonPath("$[0].motif").value("ESCALADE"))
+                .andExpect(jsonPath("$[0].destinataire.identifiant").value("MED-004"))
+                .andExpect(jsonPath("$[0].canal").value("SMS"))
+                .andExpect(jsonPath("$[0].adresse").value("+216 71 000 104"))
+                .andExpect(jsonPath("$[1].motif").value("ESCALADE"))
+                .andExpect(jsonPath("$[1].canal").value("EMAIL"))
+                .andExpect(jsonPath("$[1].contenu").value(org.hamcrest.Matchers.startsWith("ESCALADE : alerte CRITIQUE")))
+                .andExpect(jsonPath("$[2].motif").value("PRISE_EN_CHARGE"))
+                .andExpect(jsonPath("$[3].motif").value("PRISE_EN_CHARGE"));
+
+        // escalade non conforme → lettres mortes
+        rabbit.send(EXCHANGE, "alerte.escaladee", MessageBuilder.withBody(
+                json.writeValueAsBytes(escalade.deepCopy().put("medecinId", "MED-999"))).build());
+        attendre(() -> admin.getQueueInfo("notifications.prises-en-charge.rejetes").getMessageCount() == 1,
+                "escalade rejetée");
     }
 
     @Test

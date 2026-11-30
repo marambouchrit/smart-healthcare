@@ -34,6 +34,9 @@ import tn.ginf.smarthealthcare.orchestrator.workflow.Ports.RendezVousUrgence;
  * essais sûrs) et chaque instance est tracée étape par étape ({@link Ports.Traces}).
  * Notifications (P6.1, D56) : à la fin de chaque workflow, quel que soit son état, un message est publié sur RabbitMQ
  * (étape NOTIFICATION, service AMQP) ; une panne du courtier n'interrompt ni ne change la prise en charge.
+ * Orchestration enrichie (P6.3, D57) : compensation (saga) — une étape en échec après la réservation du rendez-vous
+ * fait annuler ce rendez-vous (étape COMPENSATION) ; escalade — chaque alerte enregistrée dans le tableau de bord
+ * reçoit une échéance d'acquittement, traitée plus tard par {@link SurveillanceAcquittements}.
  */
 @Service
 public class WorkflowAlerte {
@@ -79,15 +82,31 @@ public class WorkflowAlerte {
     private final Tentatives tentatives;
     private final ZoneId fuseau;
     private final Clock horloge;
+    /** P6.3 : null = pas de compensation ni d'escalade (tests des phases précédentes). */
+    private Ports.Compensation compensation;
+    private Ports.Escalades escalades;
+    private Duration delaiAcquittement;
 
     @Autowired
     public WorkflowAlerte(Ports.Dossier dossier, Ports.Portail portail, Ports.TableauDeBord tableauDeBord,
                           Ports.Diffusion diffusion, Ports.Traces traces, Ports.Notifications notifications,
+                          Ports.Compensation compensation, Ports.Escalades escalades,
+                          @Value("${orchestrateur.escalade.delai}") Duration delaiAcquittement,
                           @Value("${orchestrateur.appels.tentatives}") int maximumEssais,
                           @Value("${orchestrateur.appels.attente-initiale}") Duration attenteInitiale,
                           @Value("${orchestrateur.fuseau}") String fuseau) {
         this(dossier, portail, tableauDeBord, diffusion, traces, notifications,
                 new Tentatives(maximumEssais, attenteInitiale, d -> Thread.sleep(d.toMillis())), fuseau, Clock.systemUTC());
+        avecCompensationEtEscalade(compensation, escalades, delaiAcquittement);
+    }
+
+    /** P6.3 (D57) : active la compensation (saga) et la planification de l'escalade. */
+    public WorkflowAlerte avecCompensationEtEscalade(Ports.Compensation compensation, Ports.Escalades escalades,
+                                              Duration delaiAcquittement) {
+        this.compensation = compensation;
+        this.escalades = escalades;
+        this.delaiAcquittement = delaiAcquittement;
+        return this;
     }
 
     /** Sans notification (tests de la trace, P5.3). */
@@ -132,11 +151,13 @@ public class WorkflowAlerte {
         } catch (RuntimeException e) {
             erreur = e.getMessage();
             log.error("[{}] Workflow en échec : {}", alerte.id(), erreur);
+            erreur = instance.compenser(erreur);
             resultat = Resultat.echec(instance.aRegulariser);
         }
         PriseEnCharge evenement = evenement(alerte, resultat);
         instance.notifier(evenement, erreur);
         instance.terminer(evenement, erreur);
+        instance.planifierEscalade(evenement);
         sansBloquer(alerte.id(), "Diffusion SSE", () -> diffusion.priseEnCharge(evenement));
         return resultat;
     }
@@ -148,6 +169,10 @@ public class WorkflowAlerte {
         private Long workflowId;
         private int ordre;
         boolean aRegulariser;
+        /** P6.3 : rendez-vous réservé (à annuler si une étape suivante échoue). */
+        private RendezVousUrgence rendezVousReserve;
+        /** P6.3 : alerte enregistrée dans le tableau de bord, donc à acquitter (escalade possible). */
+        private boolean alerteEnregistree;
 
         Instance(AlerteRecue alerte) {
             this.alerte = alerte;
@@ -175,6 +200,7 @@ public class WorkflowAlerte {
                     Optional::isEmpty);
             InterventionAmbulance ambulance = null;
             if (rdv.isPresent()) {
+                rendezVousReserve = rdv.get();
                 log.info("[{}] Étape 3/4 REST : rendez-vous {} réservé à {}", id, rdv.get().id(), rdv.get().debut());
             } else {
                 // P5.2 : aucun créneau d'urgence libre aujourd'hui → ambulance au domicile du patient
@@ -186,6 +212,7 @@ public class WorkflowAlerte {
 
             etape("ALERTE_TABLEAU_DE_BORD", "GraphQL", false, () -> { tableauDeBord.enregistrerAlerte(alerte); return id; },
                     x -> x, null);
+            alerteEnregistree = true;
             etape("COUVERTURE", "GraphQL", false,
                     () -> { tableauDeBord.mettreAJourCouverture(alerte.patientId(), droits); return droits.statut(); }, x -> x, null);
             InterventionAmbulance envoyee = ambulance;
@@ -248,6 +275,48 @@ public class WorkflowAlerte {
             } catch (RuntimeException e) {
                 log.warn("[{}] Notification non publiée (prise en charge inchangée) : {}", id, e.getMessage());
             }
+        }
+
+        /**
+         * P6.3 (D57) : compensation de la saga. Une étape a échoué après la réservation du rendez-vous d'urgence :
+         * le rendez-vous est annulé (le créneau redevient libre) pour ne laisser aucune ressource orpheline.
+         * Annulation idempotente : nouvel essai sur toute panne technique. Une ambulance n'est jamais annulée.
+         *
+         * @return la cause de l'échec, complétée par le résultat de la compensation
+         */
+        String compenser(String erreur) {
+            if (compensation == null || rendezVousReserve == null) {
+                return erreur;
+            }
+            String rdv = rendezVousReserve.id();
+            try {
+                etape("COMPENSATION", "REST", false, () -> { compensation.annulerRendezVous(rdv); return rdv; },
+                        x -> x + " annulé (créneau libéré) après l'échec", null);
+                log.warn("[{}] Compensation : rendez-vous {} annulé", id, rdv);
+                return erreur + " — compensation : rendez-vous " + rdv + " annulé";
+            } catch (RuntimeException e) {
+                log.error("[{}] Compensation impossible, rendez-vous {} à annuler à la main : {}", id, rdv, e.getMessage());
+                return erreur + " — compensation impossible : rendez-vous " + rdv + " à annuler à la main";
+            }
+        }
+
+        /**
+         * P6.3 (D57) : l'alerte est dans le tableau de bord, un médecin doit l'acquitter ; l'échéance est notée en base
+         * (reprise après redémarrage) et traitée par {@link SurveillanceAcquittements}, quel que soit l'état final.
+         */
+        void planifierEscalade(PriseEnCharge evenement) {
+            if (escalades == null || !alerteEnregistree) {
+                return;
+            }
+            if (workflowId == null) {
+                log.warn("[{}] Échéance d'acquittement non enregistrée (trace indisponible) : pas d'escalade possible", id);
+                return;
+            }
+            OffsetDateTime echeance = OffsetDateTime.now(horloge).plus(delaiAcquittement);
+            sansBloquer(id, "Planification de l'escalade", () -> {
+                escalades.planifier(new Ports.EscaladePlanifiee(workflowId, alerte, evenement.etat(), delaiAcquittement, echeance));
+                log.info("[{}] Acquittement attendu avant {} (sinon escalade)", id, heure(echeance));
+            });
         }
 
         void terminer(PriseEnCharge evenement, String erreur) {

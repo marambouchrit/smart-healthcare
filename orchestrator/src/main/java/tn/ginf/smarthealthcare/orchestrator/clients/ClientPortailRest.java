@@ -15,10 +15,10 @@ import tn.ginf.smarthealthcare.orchestrator.workflow.Ports.AlerteRecue;
 
 /**
  * Étape 3 (contracts/rest/portail-openapi.yaml) : POST /api/urgences, 409 = aucun créneau libre ;
- * POST /api/ambulances dans ce cas (P5.2).
+ * POST /api/ambulances dans ce cas (P5.2). Compensation (P6.3, D57) : DELETE /api/rendez-vous/{id}.
  */
 @Component
-public class ClientPortailRest implements Ports.Portail {
+public class ClientPortailRest implements Ports.Portail, Ports.Compensation {
 
     private final RestClient http;
 
@@ -51,6 +51,18 @@ public class ClientPortailRest implements Ports.Portail {
         }
         return new Ports.InterventionAmbulance((String) intervention.get("id"),
                 OffsetDateTime.parse((String) intervention.get("arriveeEstimee")));
+    }
+
+    /** P6.3 : annulation du rendez-vous (204) ; déjà supprimé (404) = résultat voulu, pas une erreur. */
+    @Override
+    public void annulerRendezVous(String rendezVousId) {
+        try {
+            http.delete().uri("/api/rendez-vous/{id}", rendezVousId).retrieve().toBodilessEntity();
+        } catch (HttpClientErrorException.NotFound e) {
+            // nouvel essai après une réponse perdue : le rendez-vous est déjà annulé
+        } catch (RuntimeException e) {
+            throw Pannes.traduire("REST", e);
+        }
     }
 
     @Override

@@ -1,4 +1,4 @@
-# Contrat du flux SSE `/events` — alertes en direct (P3.5, D6, D45 ; état AMBULANCE : P5.2, D53)
+# Contrat du flux SSE `/events` — alertes en direct (P3.5, D6, D45 ; état AMBULANCE : P5.2, D53 ; escalade : P6.3, D57)
 
 Le navigateur ne parle pas gRPC (D6) : l'orchestrateur relaie au client web, en **Server-Sent Events**, les alertes
 qu'il reçoit du service de télémétrie et le résultat du workflow de prise en charge.
@@ -70,6 +70,30 @@ data: {"alerteId":"ALR-000002","patientId":"TN-0089012","etat":"AMBULANCE","aReg
 | `ficheId` | chaîne ou `null` | fiche d'urgence créée (tableau de bord GraphQL) ; renseigné si `etat` = `TERMINE` ou `AMBULANCE`, `null` si `ECHEC` |
 | `horodatage` | date-heure | fin du workflow |
 
+Compensation (P6.3, D57) : si le workflow échoue après la réservation du rendez-vous d'urgence, le rendez-vous est
+annulé avant la fin ; l'événement est alors `ECHEC` avec `rendezVousId` à `null` (détail dans la trace de l'orchestrateur).
+
+### `escalade` — alerte non acquittée dans le délai (P6.3, D57)
+
+Envoyé une fois par alerte, quand le délai d'acquittement (5 min par défaut) est écoulé sans qu'un médecin ait cliqué
+« Acquitter » : l'alerte passe `ESCALADEE` dans le tableau de bord GraphQL et l'urgentiste de garde est prévenu
+(message RabbitMQ `AlerteEscaladee`). Rien n'est envoyé si l'alerte a été acquittée à temps. En cas de nouvel essai
+après une panne, le même événement peut arriver deux fois : le client le traite par `alerteId`.
+
+```
+event: escalade
+id: ALR-000001
+data: {"alerteId":"ALR-000001","patientId":"TN-0012345","niveau":"CRITIQUE","message":"Fréquence cardiaque 168 bpm > 140 bpm","delaiAcquittement":"PT5M","medecinId":"MED-004","medecin":"Dr Leila Jaziri","horodatage":"2026-11-22T17:25:02+01:00"}
+```
+
+| Champ | Type | Valeurs |
+|---|---|---|
+| `alerteId`, `patientId` | chaîne | alerte non acquittée et patient concerné |
+| `niveau`, `message` | chaîne | rappel de l'alerte (`URGENT`, `CRITIQUE`) |
+| `delaiAcquittement` | chaîne | délai écoulé, durée ISO 8601 (`PT5M`) |
+| `medecinId`, `medecin` | chaîne | médecin prévenu (`MED-004`, « Dr Prénom Nom ») |
+| `horodatage` | date-heure | instant de l'escalade |
+
 Historique : jusqu'à P5.2, un état `AUCUN_CRENEAU` signalait l'absence de créneau sans autre action ; il est
 remplacé par `AMBULANCE` (D53).
 
@@ -85,4 +109,5 @@ les 20 secondes, il envoie `:ping`, qui garde la connexion ouverte à travers la
 const source = new EventSource(`/events?access_token=${jeton}`);
 source.addEventListener('alerte', e => afficherAlerte(JSON.parse(e.data)));
 source.addEventListener('prise-en-charge', e => afficherFiche(JSON.parse(e.data)));
+source.addEventListener('escalade', e => marquerEscaladee(JSON.parse(e.data)));
 ```

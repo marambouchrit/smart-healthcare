@@ -39,7 +39,9 @@ import tn.ginf.smarthealthcare.orchestrator.workflow.WorkflowAlerte;
 @SpringBootTest(properties = {
         // aucun service réel n'est joint pendant ce test : abonnements gRPC sans effet
         "orchestrateur.telemetrie.hote=localhost", "orchestrateur.telemetrie.port=1",
-        "orchestrateur.appels.attente-initiale=PT0S"})
+        "orchestrateur.appels.attente-initiale=PT0S",
+        // P6.3 : la vraie tâche d'escalade ne passe pas pendant le test (elle est appelée à la main)
+        "orchestrateur.escalade.verification=PT1H"})
 @AutoConfigureMockMvc
 @Import(TraceWorkflowsTest.Conteneur.class)
 class TraceWorkflowsTest {
@@ -66,13 +68,14 @@ class TraceWorkflowsTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired DepotTraces depot;
     @Autowired Ports.Diffusion diffusion;
+    @Autowired DepotEscalades escalades;
 
     int pannesSoap;
     Optional<RendezVousUrgence> rdv = Optional.of(new RendezVousUrgence("RDV-000001", OffsetDateTime.parse("2026-11-22T17:30:00+01:00")));
 
     @BeforeEach
     void viderLaTrace() {
-        jdbc.execute("TRUNCATE workflow, workflow_etape RESTART IDENTITY");
+        jdbc.execute("TRUNCATE escalade, workflow, workflow_etape RESTART IDENTITY");
     }
 
     /** Le vrai workflow, avec la vraie trace et la vraie politique d'essais, sur de faux services. */
@@ -101,7 +104,7 @@ class TraceWorkflowsTest {
 
     @Test
     void schemaCreeParFlyway() {
-        assertThat(jdbc.queryForObject("SELECT max(version) FROM flyway_schema_history", String.class)).isEqualTo("1");
+        assertThat(jdbc.queryForObject("SELECT max(version) FROM flyway_schema_history", String.class)).isEqualTo("2");
     }
 
     @Test
@@ -162,6 +165,60 @@ class TraceWorkflowsTest {
                 .andExpect(jsonPath("$.etapes[1].tentatives").value(3));
         mvc.perform(get("/orchestrator/workflows").param("limite", "1"))
                 .andExpect(jsonPath("$.length()").value(1));
+    }
+
+    /**
+     * P6.3 (D57) : échéance notée en base à la fin du workflow (reprise après redémarrage), puis traitée par la tâche
+     * d'escalade ; ses étapes s'ajoutent à la trace du workflow, dont l'état ne change pas.
+     */
+    @Test
+    void echeanceEnBaseEscaladeEtTraceComplete() throws Exception {
+        workflow().avecCompensationEtEscalade(id -> {}, escalades, java.time.Duration.ZERO).traiter(ALERTE);
+        assertThat(jdbc.queryForMap("SELECT workflow_id, statut, etat_prise_en_charge, delai FROM escalade"))
+                .containsEntry("workflow_id", 1L).containsEntry("statut", "EN_ATTENTE")
+                .containsEntry("etat_prise_en_charge", "TERMINE").containsEntry("delai", "PT0S");
+
+        // premier passage : courtier en panne → échéance reportée ; second passage : message publié
+        java.util.List<String> publies = new java.util.ArrayList<>();
+        int[] appelsCourtier = {0};
+        Ports.PublicationEscalade courtier = m -> {
+            if (++appelsCourtier[0] == 1) throw new IllegalStateException("message alerte.escaladee sans file destinataire");
+            publies.add(m.escalade().alerte().id() + " " + m.medecinId());
+        };
+        Ports.SuiviAlertes suivi = (a, m) -> new Ports.SuiviAlerte("ESCALADEE", null, null, m, "Dr Leila Jaziri");
+        java.util.List<Ports.EscaladeDiffusee> sse = new java.util.ArrayList<>();
+        var surveillance = new tn.ginf.smarthealthcare.orchestrator.workflow.SurveillanceAcquittements(escalades, suivi,
+                sse::add, courtier, "MED-004", java.time.Duration.ZERO, 3, java.time.Duration.ZERO, "Africa/Tunis");
+        surveillance.verifier();
+        assertThat(jdbc.queryForMap("SELECT statut, reports, derniere_erreur FROM escalade"))
+                .containsEntry("statut", "EN_ATTENTE").containsEntry("reports", 1)
+                .containsEntry("derniere_erreur", "ESCALADE (AMQP) : message alerte.escaladee sans file destinataire");
+        surveillance.verifier();
+        assertThat(publies).containsExactly("ALR-000001 MED-004");
+        assertThat(jdbc.queryForObject("SELECT statut FROM escalade", String.class)).isEqualTo("ESCALADEE");
+        surveillance.verifier();   // échéance close : plus rien à faire
+        assertThat(publies).hasSize(1);
+
+        mvc.perform(get("/orchestrator/workflows/WF-000001"))
+                .andExpect(jsonPath("$.etat").value("TERMINE"))
+                .andExpect(jsonPath("$.etapes[*].nom").value(org.hamcrest.Matchers.contains("ALERTE_RECUE", "DROITS_CNAM",
+                        "CRENEAU_URGENCE", "ALERTE_TABLEAU_DE_BORD", "COUVERTURE", "FICHE_URGENCE",
+                        "CONTROLE_ACQUITTEMENT", "ESCALADE", "CONTROLE_ACQUITTEMENT", "ESCALADE")))
+                .andExpect(jsonPath("$.etapes[*].ordre").value(org.hamcrest.Matchers.contains(1, 2, 3, 4, 5, 6, 7, 8, 9, 10)))
+                .andExpect(jsonPath("$.etapes[6].statut").value("REFUS"))
+                .andExpect(jsonPath("$.etapes[6].service").value("GraphQL"))
+                .andExpect(jsonPath("$.etapes[7].statut").value("ECHEC"))
+                .andExpect(jsonPath("$.etapes[9].statut").value("OK"))
+                .andExpect(jsonPath("$.etapes[9].service").value("AMQP"));
+    }
+
+    @Test
+    void uneAlerteNEstPlanifieeQuUneFois() {
+        var w = workflow().avecCompensationEtEscalade(id -> {}, escalades, java.time.Duration.ofMinutes(5));
+        w.traiter(ALERTE);
+        w.traiter(ALERTE);   // alerte redistribuée par le flux gRPC
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM escalade", Integer.class)).isEqualTo(1);
+        assertThat(escalades.aEcheance(OffsetDateTime.now(), 10)).isEmpty();   // échéance dans 5 min
     }
 
     @Test

@@ -87,6 +87,65 @@ public final class Ports {
         void publier(PriseEnChargeTerminee message);
     }
 
+    // ------------------------------------------------------------------ P6.3 (D57) : compensation et escalade
+
+    /**
+     * Compensation (saga) : annulation du rendez-vous d'urgence réservé quand une étape suivante échoue
+     * (REST DELETE /api/rendez-vous/{id}). Idempotente : un rendez-vous déjà supprimé (404) n'est pas une erreur.
+     */
+    public interface Compensation {
+        void annulerRendezVous(String rendezVousId);
+    }
+
+    /**
+     * Suivi d'une alerte dans le tableau de bord, après la mutation escaladerAlerte : statut A_ACQUITTER, ESCALADEE ou
+     * ACQUITTEE ; médecin prévenu (« Dr Prénom Nom ») si l'alerte a été escaladée.
+     */
+    public record SuiviAlerte(String statut, String acquitteePar, OffsetDateTime acquitteeLe, String medecinId,
+                              String medecin) {}
+
+    /** GraphQL escaladerAlerte : n'escalade que si l'alerte est encore A_ACQUITTER, renvoie son suivi. */
+    public interface SuiviAlertes {
+        SuiviAlerte escalader(String alerteId, String medecinId);
+    }
+
+    /** Échéance d'acquittement d'une alerte, conservée dans la base de l'orchestrateur (reprise après redémarrage). */
+    public record EscaladePlanifiee(long workflowId, AlerteRecue alerte, String etatPriseEnCharge,
+                                    java.time.Duration delai, OffsetDateTime echeance) {}
+
+    /** Échéances d'acquittement en attente (table escalade) et étapes ajoutées à la trace après la fin du workflow. */
+    public interface Escalades {
+        void planifier(EscaladePlanifiee escalade);
+
+        /** Échéances EN_ATTENTE dépassées, les plus anciennes d'abord. */
+        java.util.List<EscaladePlanifiee> aEcheance(OffsetDateTime maintenant, int limite);
+
+        /** Panne pendant le traitement : nouvel essai à la nouvelle échéance. */
+        void reporter(String alerteId, OffsetDateTime nouvelleEcheance, String erreur);
+
+        /** Traitement terminé : ESCALADEE (urgentiste prévenu) ou ACQUITTEE (acquittée à temps). */
+        void clore(String alerteId, String statut, OffsetDateTime le);
+
+        /** Étape ajoutée à la fin de la trace du workflow (l'ordre fourni est ignoré : suivant le dernier). */
+        void tracer(long workflowId, EtapeTrace etape);
+    }
+
+    /** Événement SSE « escalade » (contracts/sse/README.md). */
+    public record EscaladeDiffusee(String alerteId, String patientId, String niveau, String message,
+                                   java.time.Duration delai, String medecinId, String medecin, OffsetDateTime horodatage) {}
+
+    public interface DiffusionEscalade {
+        void escalade(EscaladeDiffusee escalade);
+    }
+
+    /** Message AlerteEscaladee (contracts/notifications/asyncapi.yaml). */
+    public record AlerteEscaladee(EscaladePlanifiee escalade, String medecinId, OffsetDateTime escaladeeLe) {}
+
+    /** Publication confirmée par le courtier ; panne → {@link ServiceIndisponibleException}. */
+    public interface PublicationEscalade {
+        void publier(AlerteEscaladee message);
+    }
+
     /** Une étape tracée (contrat contracts/orchestrateur/workflows-openapi.yaml, schéma Etape). */
     public record EtapeTrace(int ordre, String nom, String service, OffsetDateTime debut, long dureeMs, int tentatives,
                              String statut, String detail) {}

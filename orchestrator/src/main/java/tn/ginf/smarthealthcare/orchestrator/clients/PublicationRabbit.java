@@ -41,7 +41,7 @@ import tn.ginf.smarthealthcare.orchestrator.workflow.ServiceIndisponibleExceptio
  * </ul>
  */
 @Component
-public class PublicationRabbit implements Ports.Notifications {
+public class PublicationRabbit implements Ports.Notifications, Ports.PublicationEscalade {
 
     /** L'exchange est déclaré par les deux côtés (idempotent) : l'ordre de démarrage est sans importance. */
     @Configuration(proxyBeanMethods = false)
@@ -74,17 +74,28 @@ public class PublicationRabbit implements Ports.Notifications {
     @Override
     public void publier(Ports.PriseEnChargeTerminee m) {
         PriseEnCharge r = m.resultat();
-        String cle = cleDeRoutage(r.etat());
-        Message message = MessageBuilder.withBody(corps(m))
+        envoyer(cleDeRoutage(r.etat()), r.alerteId(), "prise-en-charge-terminee", corps(m));
+    }
+
+    /** P6.3 (D57) : message AlerteEscaladee, clé alerte.escaladee, mêmes garanties que la fin de workflow. */
+    @Override
+    public void publier(Ports.AlerteEscaladee m) {
+        envoyer(CLE_ESCALADE, m.escalade().alerte().id(), "alerte-escaladee", corps(m));
+    }
+
+    static final String CLE_ESCALADE = "alerte.escaladee";
+
+    private void envoyer(String cle, String alerteId, String type, byte[] corps) {
+        Message message = MessageBuilder.withBody(corps)
                 .setContentType("application/json")
                 .setContentEncoding("utf-8")
                 .setDeliveryMode(MessageDeliveryMode.PERSISTENT)
-                .setMessageId(r.alerteId())
-                .setCorrelationId(r.alerteId())
-                .setType("prise-en-charge-terminee")
+                .setMessageId(alerteId)
+                .setCorrelationId(alerteId)
+                .setType(type)
                 .setTimestamp(new Date())
                 .build();
-        CorrelationData confirmation = new CorrelationData(r.alerteId());
+        CorrelationData confirmation = new CorrelationData(alerteId);
         try {
             rabbit.send(exchange, cle, message, confirmation);
         } catch (AmqpConnectException e) {
@@ -141,6 +152,29 @@ public class PublicationRabbit implements Ports.Notifications {
             return json.writeValueAsBytes(p);
         } catch (JsonProcessingException e) {
             throw new IllegalStateException("Message non sérialisable", e);
+        }
+    }
+
+    /** Payload AlerteEscaladee du contrat ; workflowId au format public WF- + 6 chiffres. */
+    byte[] corps(Ports.AlerteEscaladee m) {
+        var e = m.escalade();
+        var a = e.alerte();
+        Map<String, Object> p = new LinkedHashMap<>();
+        p.put("alerteId", a.id());
+        p.put("patientId", a.patientId());
+        p.put("niveau", a.niveau());
+        p.put("type", a.type());
+        p.put("message", a.message());
+        p.put("horodatageAlerte", date(a.horodatage()));
+        p.put("workflowId", "WF-%06d".formatted(e.workflowId()));
+        p.put("etatPriseEnCharge", e.etatPriseEnCharge());
+        p.put("delaiAcquittement", e.delai().toString());
+        p.put("medecinId", m.medecinId());
+        p.put("escaladeeLe", date(m.escaladeeLe()));
+        try {
+            return json.writeValueAsBytes(p);
+        } catch (JsonProcessingException ex) {
+            throw new IllegalStateException("Message non sérialisable", ex);
         }
     }
 

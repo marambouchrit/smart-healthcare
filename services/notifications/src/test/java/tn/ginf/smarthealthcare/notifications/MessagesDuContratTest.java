@@ -39,6 +39,31 @@ class MessagesDuContratTest {
         assertThat(etats).containsExactly("TERMINE", "AMBULANCE", "ECHEC");
     }
 
+    /** P6.3 : les exemples du message AlerteEscaladee du contrat. */
+    static List<ObjectNode> exemplesEscalade() throws Exception {
+        var yaml = new ObjectMapper(new YAMLFactory()).readTree(new File("../../contracts/notifications/asyncapi.yaml"));
+        List<ObjectNode> liste = new ArrayList<>();
+        yaml.at("/components/messages/AlerteEscaladee/examples").forEach(e -> liste.add((ObjectNode) e.get("payload")));
+        return liste;
+    }
+
+    @Test
+    void lesExemplesDEscaladeDuContratSontLus() throws Exception {
+        List<ObjectNode> exemples = exemplesEscalade();
+        assertThat(exemples).hasSize(2);
+        for (ObjectNode e : exemples) {
+            var m = tn.ginf.smarthealthcare.notifications.domaine.AlerteEscaladee.lire(JSON.writeValueAsBytes(e), JSON);
+            assertThat(m.medecinId()).isEqualTo("MED-004");
+            assertThat(m.delaiAcquittement()).isEqualTo(java.time.Duration.ofMinutes(5));
+        }
+        ObjectNode base = exemples.get(0);
+        for (var invalide : List.of(base.deepCopy().put("medecinId", "DR-4"), base.deepCopy().put("delaiAcquittement", "5 min"),
+                base.deepCopy().put("workflowId", "WF-1"), (ObjectNode) base.deepCopy().without("escaladeeLe"))) {
+            assertThatThrownBy(() -> tn.ginf.smarthealthcare.notifications.domaine.AlerteEscaladee.lire(
+                    JSON.writeValueAsBytes(invalide), JSON)).isInstanceOf(MessageInvalideException.class);
+        }
+    }
+
     @Test
     void messagesNonConformesRejetes() throws Exception {
         ObjectNode base = exemplesDuContrat().get(0);

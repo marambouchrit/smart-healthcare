@@ -11,6 +11,7 @@ import org.springframework.amqp.core.Message;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
+import tn.ginf.smarthealthcare.notifications.domaine.AlerteEscaladee;
 import tn.ginf.smarthealthcare.notifications.domaine.DepotNotifications;
 import tn.ginf.smarthealthcare.notifications.domaine.PriseEnChargeTerminee;
 import tn.ginf.smarthealthcare.notifications.domaine.PriseEnChargeTerminee.MessageInvalideException;
@@ -18,7 +19,8 @@ import tn.ginf.smarthealthcare.notifications.domaine.RegleDestinataires;
 import tn.ginf.smarthealthcare.notifications.domaine.RegleDestinataires.NotificationAEnvoyer;
 
 /**
- * Consommateur de la file « notifications.prises-en-charge » (opération recevoirPriseEnCharge du contrat AsyncAPI).
+ * Consommateur des files « notifications.prises-en-charge » (opération recevoirPriseEnCharge du contrat AsyncAPI) et
+ * « notifications.escalades » (opération recevoirEscalade, P6.3, D57).
  * Acquittement manuel :
  * <ul>
  *   <li>ack seulement après l'enregistrement des notifications : un arrêt brutal avant l'ack fait redistribuer le
@@ -47,15 +49,32 @@ public class ReceptionPrisesEnCharge {
 
     @RabbitListener(queues = "${notifications.file}")
     public void recevoir(Message message, Channel canal) throws IOException {
+        traiter(message, canal, () -> {
+            PriseEnChargeTerminee m = PriseEnChargeTerminee.lire(message.getBody(), json);
+            return new Traite(m.alerteId(), depot.enregistrer(m, regle.destinataires(m)));
+        });
+    }
+
+    /** P6.3 : alerte non acquittée → urgentiste de garde prévenu (e-mail et SMS). */
+    @RabbitListener(queues = "${notifications.file-escalades}")
+    public void recevoirEscalade(Message message, Channel canal) throws IOException {
+        traiter(message, canal, () -> {
+            AlerteEscaladee m = AlerteEscaladee.lire(message.getBody(), json);
+            return new Traite(m.alerteId(), depot.enregistrer(m, regle.destinataires(m)));
+        });
+    }
+
+    private record Traite(String alerteId, List<NotificationAEnvoyer> ajoutees) {}
+
+    private void traiter(Message message, Channel canal, java.util.function.Supplier<Traite> traitement) throws IOException {
         long etiquette = message.getMessageProperties().getDeliveryTag();
         try {
-            PriseEnChargeTerminee m = PriseEnChargeTerminee.lire(message.getBody(), json);
-            List<NotificationAEnvoyer> ajoutees = depot.enregistrer(m, regle.destinataires(m));
-            if (ajoutees.isEmpty()) {
-                log.info("[{}] Message déjà traité (redistribution) : aucune nouvelle notification", m.alerteId());
+            Traite t = traitement.get();
+            if (t.ajoutees().isEmpty()) {
+                log.info("[{}] Message déjà traité (redistribution) : aucune nouvelle notification", t.alerteId());
             }
             // Envoi simulé : la notification est écrite dans le journal (et déjà enregistrée en base)
-            ajoutees.forEach(n -> log.info("[{}] [SIMULATION] {} → {} ({}) : {}", m.alerteId(), n.canal(), n.nom(),
+            t.ajoutees().forEach(n -> log.info("[{}] [SIMULATION] {} → {} ({}) : {}", t.alerteId(), n.canal(), n.nom(),
                     n.adresse(), n.contenu()));
             canal.basicAck(etiquette, false);
         } catch (MessageInvalideException e) {

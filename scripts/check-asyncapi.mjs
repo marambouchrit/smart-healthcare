@@ -1,4 +1,4 @@
-// Contrôle du contrat des messages asynchrones contracts/notifications/asyncapi.yaml (P6.1, D56) :
+// Contrôle du contrat des messages asynchrones contracts/notifications/asyncapi.yaml (P6.1, D56 ; escalade P6.3, D57) :
 //  1. lecture par le parser officiel AsyncAPI (@asyncapi/parser 3.6.6, spécification 3.0.0) : aucune erreur ;
 //  2. contenu attendu : exchange topic durable, file durable, opérations send / receive, binding AMQP 0.3.0 ;
 //  3. chaque exemple du message est conforme au schéma du payload (ajv, formats date-time) ;
@@ -39,10 +39,20 @@ verifier(brut.channels.priseEnChargeTerminee.address === 'prise-en-charge.{etat}
 const file = brut.channels.fileNotifications?.bindings?.amqp?.queue;
 verifier(file?.name === 'notifications.prises-en-charge' && file.durable === true, `file ${file?.name} (durable)`);
 const ops = document.operations().all().map((o) => `${o.id()}:${o.action()}`).sort();
-verifier(JSON.stringify(ops) === JSON.stringify(['publierPriseEnCharge:send', 'recevoirPriseEnCharge:receive']),
-  `opérations ${ops.join(', ')}`);
+verifier(JSON.stringify(ops) === JSON.stringify(['publierEscalade:send', 'publierPriseEnCharge:send',
+  'recevoirEscalade:receive', 'recevoirPriseEnCharge:receive']), `opérations ${ops.join(', ')}`);
 verifier(brut.operations.publierPriseEnCharge.bindings.amqp.deliveryMode === 2, 'publication persistante (deliveryMode 2)');
 verifier(brut.operations.recevoirPriseEnCharge.bindings.amqp.ack === true, 'acquittement côté consommateur');
+
+// Escalade (P6.3) : même exchange, clé alerte.escaladee, file durable dédiée
+const exchangeEscalade = brut.channels.alerteEscaladee?.bindings?.amqp?.exchange;
+verifier(exchangeEscalade?.name === exchange?.name && brut.channels.alerteEscaladee.address === 'alerte.escaladee',
+  `escalade : clé ${brut.channels.alerteEscaladee?.address} sur l'exchange ${exchangeEscalade?.name}`);
+const fileEscalades = brut.channels.fileEscalades?.bindings?.amqp?.queue;
+verifier(fileEscalades?.name === 'notifications.escalades' && fileEscalades.durable === true,
+  `file ${fileEscalades?.name} (durable)`);
+verifier(brut.operations.publierEscalade.bindings.amqp.deliveryMode === 2
+  && brut.operations.recevoirEscalade.bindings.amqp.ack === true, 'escalade : publication persistante, ack manuel');
 
 // Schéma du payload (références déjà résolues par le parser) et exemples
 const message = document.components().messages().get('PriseEnChargeTerminee');
@@ -67,6 +77,26 @@ const invalides = {
 };
 for (const [nom, payload] of Object.entries(invalides)) {
   verifier(!valider(payload), `message invalide rejeté : ${nom}`);
+}
+
+// Message AlerteEscaladee : exemples conformes, messages invalides rejetés
+const escalade = document.components().messages().get('AlerteEscaladee');
+const validerEscalade = ajv.compile(escalade.payload().json());
+const exemplesEscalade = escalade.examples().all();
+for (const ex of exemplesEscalade) {
+  const ok = validerEscalade(ex.payload());
+  verifier(ok, `exemple d'escalade « ${ex.name()} » conforme` + (ok ? '' : ' : ' + ajv.errorsText(validerEscalade.errors)));
+}
+verifier(exemplesEscalade.length === 2, `${exemplesEscalade.length} exemples d'escalade`);
+const baseEscalade = exemplesEscalade[0].payload();
+const escaladesInvalides = {
+  'médecin invalide': { ...baseEscalade, medecinId: 'DR-4' },
+  "délai qui n'est pas une durée ISO 8601": { ...baseEscalade, delaiAcquittement: '5 minutes' },
+  'champ obligatoire absent (workflowId)': (({ workflowId, ...reste }) => reste)(baseEscalade),
+  'état de prise en charge inconnu': { ...baseEscalade, etatPriseEnCharge: 'EN_COURS' },
+};
+for (const [nom, payload] of Object.entries(escaladesInvalides)) {
+  verifier(!validerEscalade(payload), `escalade invalide rejetée : ${nom}`);
 }
 
 console.log(erreurs.length ? `\nASYNCAPI KO (${erreurs.length})` : '\nASYNCAPI OK');

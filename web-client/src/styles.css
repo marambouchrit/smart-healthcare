@@ -178,6 +178,11 @@ label {
   color: var(--alerte);
 }
 
+.badge.ok {
+  border-color: var(--ok);
+  color: var(--ok);
+}
+
 .badge.annule {
   text-decoration: line-through;
 }

@@ -53,6 +53,11 @@ const DOSSIER: DossierPatient = {
       seuil: 140,
       message: 'Fréquence cardiaque 165 bpm > 140 bpm',
       horodatage: '2026-11-22T10:15:00+01:00',
+      statut: 'A_ACQUITTER',
+      acquitteeLe: null,
+      acquitteePar: null,
+      escaladeeLe: null,
+      escaladeeVers: null,
     },
   ],
   traitementsEnCours: [
@@ -85,6 +90,7 @@ const NOTIFICATIONS: Notification[] = [
     id: 'NOT-000002',
     alerteId: 'ALR-000001',
     patientId: 'TN-0012345',
+    motif: 'PRISE_EN_CHARGE',
     etatPriseEnCharge: 'TERMINE',
     destinataire: { type: 'FAMILLE', identifiant: null, nom: 'Sami Mansouri', lien: 'ENFANT' },
     canal: 'SMS',
@@ -96,6 +102,7 @@ const NOTIFICATIONS: Notification[] = [
     id: 'NOT-000001',
     alerteId: 'ALR-000001',
     patientId: 'TN-0012345',
+    motif: 'PRISE_EN_CHARGE',
     etatPriseEnCharge: 'TERMINE',
     destinataire: { type: 'MEDECIN', identifiant: 'MED-001', nom: 'Dr Amine Ben Salah', lien: null },
     canal: 'EMAIL',
@@ -242,6 +249,81 @@ describe('Fiche patient (P4.4)', () => {
     expect(el.querySelector('h1')?.textContent).toContain('Hédi Mansouri');
     expect(el.querySelector('[data-fiche="FIC-000001"]')).not.toBeNull();
     expect(el.textContent).toContain('Notifications indisponibles : Service injoignable. Réessayez dans un instant.');
+  });
+
+  // P6.3 (D57) : suivi des alertes et acquittement depuis la fiche
+  const ESCALADEE: DossierPatient = {
+    ...DOSSIER,
+    alertesRecentes: [
+      {
+        ...DOSSIER.alertesRecentes[0],
+        statut: 'ESCALADEE',
+        escaladeeLe: '2026-11-22T10:20:02+01:00',
+        escaladeeVers: { id: 'MED-004', nom: 'Jaziri', prenom: 'Leila' },
+      },
+    ],
+  };
+  const NOTIFICATION_ESCALADE: Notification = {
+    id: 'NOT-000003',
+    alerteId: 'ALR-000001',
+    patientId: 'TN-0012345',
+    motif: 'ESCALADE',
+    etatPriseEnCharge: 'TERMINE',
+    destinataire: { type: 'MEDECIN', identifiant: 'MED-004', nom: 'Dr Leila Jaziri', lien: null },
+    canal: 'SMS',
+    adresse: '+216 71 000 104',
+    contenu: "ESCALADE : alerte CRITIQUE non acquittée depuis 5 min pour Hédi Mansouri (TN-0012345) : Fréquence cardiaque 165 bpm > 140 bpm. Merci d'intervenir.",
+    envoyeeLe: '2026-11-22T10:20:03+01:00',
+  };
+
+  it("affiche le suivi d'une alerte escaladée et la notification de l'urgentiste (P6.3)", async () => {
+    const { el } = await ouvrir(ESCALADEE, [NOTIFICATION_ESCALADE, ...NOTIFICATIONS]);
+    const alerte = el.querySelector('[data-alerte="ALR-000001"]')!;
+    expect(alerte.querySelector('[data-statut]')?.textContent).toContain('Escaladée');
+    expect(alerte.querySelector('[data-escalade]')?.textContent).toContain('vers Dr Leila Jaziri');
+    expect(alerte.querySelector('[data-acquitter]')).not.toBeNull();
+    const notification = el.querySelector('[data-notification="NOT-000003"]')!;
+    expect(notification.textContent).toContain('urgentiste de garde (escalade)');
+    expect(notification.textContent).toContain('SMS à +216 71 000 104');
+  });
+
+  it('« Acquitter » envoie la mutation avec le compte connecté puis relit la fiche (P6.3)', async () => {
+    sessionStorage.setItem(
+      'smart-healthcare.session',
+      JSON.stringify({ jeton: 'abc.def', expireLe: Date.now() + 60_000, sujet: 'MED-001', role: 'MEDECIN' }),
+    );
+    const { http, fixture, el } = await ouvrir(DOSSIER);
+    expect(el.querySelector('[data-alerte="ALR-000001"] [data-statut]')?.textContent).toContain('À acquitter');
+    (el.querySelector('[data-acquitter="ALR-000001"]') as HTMLButtonElement).click();
+    const req = gql(http, 'acquitterAlerte');
+    expect(req.request.body.variables).toEqual({ id: 'ALR-000001', par: 'MED-001' });
+    req.flush({
+      data: {
+        acquitterAlerte: {
+          id: 'ALR-000001', statut: 'ACQUITTEE', acquitteeLe: '2026-11-22T10:16:00+01:00', acquitteePar: 'MED-001',
+          escaladeeLe: null, escaladeeVers: null,
+        },
+      },
+    });
+    // la fiche est relue : le statut vient du tableau de bord, source de vérité
+    gql(http, 'query Dossier').flush({
+      data: {
+        patient: {
+          ...DOSSIER,
+          alertesRecentes: [
+            { ...DOSSIER.alertesRecentes[0], statut: 'ACQUITTEE', acquitteeLe: '2026-11-22T10:16:00+01:00', acquitteePar: 'MED-001' },
+          ],
+        },
+      },
+    });
+    http.expectOne((r) => r.url === '/notifications').flush(NOTIFICATIONS);
+    gql(http, 'historiqueSoins(').flush({ data: { patient: null } });
+    await fixture.whenStable();
+    const alerte = el.querySelector('[data-alerte="ALR-000001"]')!;
+    expect(alerte.querySelector('[data-statut]')?.textContent).toContain('Acquittée');
+    expect(alerte.querySelector('[data-acquittement]')?.textContent).toContain('Acquittée par MED-001');
+    expect(alerte.querySelector('[data-acquitter]')).toBeNull();
+    sessionStorage.clear();
   });
 
   it('indique un patient inconnu (patient = null)', async () => {

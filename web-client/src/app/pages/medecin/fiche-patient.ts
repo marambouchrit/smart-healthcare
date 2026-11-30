@@ -8,14 +8,16 @@ import { AlertesDirectService } from '../../core/api/alertes-direct';
 import { Notification, NotificationsService } from '../../core/api/notifications';
 
 import { DossierPatient, HistoriqueSoins, TableauDeBordService } from '../../core/api/tableau-de-bord';
+import { AuthService } from '../../core/auth/auth.service';
 import { dateHeure, dateLongue, jourTunis, messageErreur } from '../../core/format';
-import { COUVERTURE, MESURE, NIVEAU, RISQUE, valeurMesure } from './libelles';
+import { COUVERTURE, MESURE, NIVEAU, RISQUE, STATUT_ALERTE, valeurMesure } from './libelles';
 
 /**
  * Fiche patient consolidée (P4.4) : une requête GraphQL `patient(id)` (profil, couverture, constantes,
  * alertes, traitements, fiches d'urgence) et l'agrégat `historiqueSoins(depuis, jusqua)` à la demande.
  * P4.5 : un événement SSE (alerte ou prise en charge) concernant ce patient relit la fiche sans recharger la page.
  * P6.1 : notifications envoyées au médecin traitant et à la famille (service Notifications, GET /notifications).
+ * P6.3 : suivi de chaque alerte (à acquitter, escaladée, acquittée) et bouton « Acquitter » (mutation GraphQL).
  */
 @Component({
   selector: 'app-fiche-patient',
@@ -25,6 +27,7 @@ import { COUVERTURE, MESURE, NIVEAU, RISQUE, valeurMesure } from './libelles';
 export class FichePatient {
   private readonly api = inject(TableauDeBordService);
   private readonly apiNotifications = inject(NotificationsService);
+  private readonly auth = inject(AuthService);
 
   /** Paramètre de route `:id` (withComponentInputBinding). */
   readonly id = input.required<string>();
@@ -33,12 +36,15 @@ export class FichePatient {
   protected readonly NIVEAU = NIVEAU;
   protected readonly MESURE = MESURE;
   protected readonly COUVERTURE = COUVERTURE;
+  protected readonly STATUT_ALERTE = STATUT_ALERTE;
   protected readonly dateHeure = dateHeure;
   protected readonly dateLongue = dateLongue;
   protected readonly valeurMesure = valeurMesure;
 
   protected readonly dossier = signal<DossierPatient | null | undefined>(undefined);
   protected readonly erreur = signal<string | null>(null);
+  protected readonly acquittementEnCours = signal<string | null>(null);
+  protected readonly erreurAcquittement = signal<{ alerte: string; message: string } | null>(null);
 
   protected depuis = jourTunis(-30);
   protected jusqua = jourTunis(0);
@@ -78,6 +84,24 @@ export class FichePatient {
   recharger(): void {
     this.charger(this.id());
     this.calculerHistorique();
+  }
+
+  /** P6.3 : le médecin connecté prend l'alerte en compte, puis la fiche est relue (statut à jour). */
+  protected acquitter(alerteId: string): void {
+    const par = this.auth.session()?.sujet;
+    if (!par) return;
+    this.acquittementEnCours.set(alerteId);
+    this.erreurAcquittement.set(null);
+    this.api.acquitter(alerteId, par).subscribe({
+      next: () => {
+        this.acquittementEnCours.set(null);
+        this.recharger();
+      },
+      error: (e) => {
+        this.acquittementEnCours.set(null);
+        this.erreurAcquittement.set({ alerte: alerteId, message: 'Acquittement impossible : ' + texte(e) });
+      },
+    });
   }
 
   protected repartition(h: HistoriqueSoins): string {

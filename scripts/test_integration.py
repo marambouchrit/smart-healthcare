@@ -12,12 +12,18 @@ Pour chaque patient testé :
      - trace   : l'instance de workflow et ses étapes (GET /orchestrator/workflows, D54) ;
      - notifications : message RabbitMQ traité, médecin et famille prévenus (GET /notifications, P6.1).
 
+Escalade (P6.3, D57), option --escalade SECONDES (délai d'acquittement configuré sur la stack, par exemple
+ORCHESTRATEUR_DELAI_ACQUITTEMENT=PT30S) : la 1re alerte n'est pas acquittée → événement SSE « escalade », alerte
+ESCALADEE vers MED-004 dans GraphQL, étapes CONTROLE_ACQUITTEMENT (REFUS) et ESCALADE (OK) ajoutées à la trace, e-mail
+et SMS à l'urgentiste ; les suivantes sont acquittées tout de suite (mutation acquitterAlerte) → pas d'escalade.
+
 Patients par défaut (contracts/seed) : TN-0034567 (couvert) et TN-0089012 (non affilié, P5.1).
 Selon les créneaux d'urgence restants du jour, le résultat est un rendez-vous (TERMINE) ou une ambulance (P5.2) :
 les deux sont acceptés et vérifiés.
 
 Prérequis : `docker compose up -d` (stack complète). Bibliothèque standard Python uniquement.
 Usage : python scripts/test_integration.py [--gateway http://localhost:8090] [--patients TN-0034567 TN-0089012]
+                                         [--escalade 30]
 Code de sortie 0 si tout est conforme, 1 sinon. Les données créées (alertes, rendez-vous, fiches) restent en base.
 """
 import argparse
@@ -152,7 +158,7 @@ def droits_soap(gw, patient):
     return statut, (m.group(1) if m else None)
 
 
-def scenario(gw, patient):
+def scenario(gw, patient, suivi=None, delai_escalade=0):
     print(f"\n=== Scénario d'alerte : {patient}")
     flux = FluxSse(gw.base, gw.jeton)
     flux.start()
@@ -170,6 +176,14 @@ def scenario(gw, patient):
     if not verifier(pec is not None, "SSE « prise-en-charge » reçu"):
         return
     etat = pec["etat"]
+    if suivi == "acquittement":
+        # P6.3 : le médecin acquitte l'alerte avant l'échéance (comme le bouton « Acquitter » du client web)
+        statut, r = gw.json("POST", "/graphql", {
+            "query": "mutation($id: ID!, $par: String!) { acquitterAlerte(identifiantAlerte: $id, acquitteePar: $par) "
+                     "{ statut acquitteePar } }", "variables": {"id": alerte["id"], "par": "MED-001"}})
+        suivi_alerte = (r or {}).get("data", {}).get("acquitterAlerte") or {}
+        verifier(statut == 200 and suivi_alerte.get("statut") == "ACQUITTEE", "GraphQL acquitterAlerte (P6.3)",
+                 f"{suivi_alerte}")
     verifier(etat in ("TERMINE", "AMBULANCE"), "workflow abouti", f"état {etat}, fiche {pec['ficheId']}, "
              f"rendez-vous {pec['rendezVousId']}, ambulance {pec['interventionId']}, à régulariser {pec['aRegulariser']}")
 
@@ -225,7 +239,8 @@ def scenario(gw, patient):
     notifs = []
     for _ in range(20):
         statut, notifs = gw.json("GET", f"/notifications?alerteId={alerte['id']}")
-        if statut == 200 and len(notifs or []) >= 2:
+        notifs = [n for n in (notifs or []) if n.get("motif") == "PRISE_EN_CHARGE"]
+        if statut == 200 and len(notifs) >= 2:
             break
         time.sleep(0.5)
     types = sorted((n["destinataire"]["type"], n["canal"]) for n in (notifs or []))
@@ -234,11 +249,63 @@ def scenario(gw, patient):
     verifier(all(n["patientId"] == patient and n["etatPriseEnCharge"] == etat for n in (notifs or [])),
              "notifications : patient et état identiques au workflow")
 
+    if suivi and wf is not None:
+        suivre_escalade(gw, flux, patient, alerte, wf["id"], etat, suivi, delai_escalade)
+
+
+def suivre_escalade(gw, flux, patient, alerte, wf_id, etat, suivi, delai):
+    """P6.3 (D57) : échéance d'acquittement traitée par l'orchestrateur (escalade ou non)."""
+    print(f"  … échéance d'acquittement ({delai} s) : {'alerte laissée sans réponse' if suivi == 'escalade' else 'alerte acquittée'}")
+    if suivi == "escalade":
+        esc = flux.attendre(lambda n, d: n == "escalade" and d["alerteId"] == alerte["id"], delai + 45)
+        if not verifier(esc is not None, "SSE « escalade » reçu (P6.3)"):
+            return
+        verifier(esc["medecinId"] == "MED-004" and esc["medecin"] == "Dr Leila Jaziri" and esc["patientId"] == patient,
+                 "escalade vers l'urgentiste de garde", f"{esc['medecin']} ({esc['medecinId']}), délai {esc['delaiAcquittement']}")
+    else:
+        time.sleep(delai + 15)
+        verifier(not any(n == "escalade" and d["alerteId"] == alerte["id"] for n, d in list(flux.evenements)),
+                 "aucun événement « escalade » pour une alerte acquittée")
+
+    requete = ("query($id: ID!) { patient(id: $id) { alertesRecentes(limite: 10) { id statut acquitteePar "
+               "escaladeeVers { id } } } }")
+    statut, r = gw.json("POST", "/graphql", {"query": requete, "variables": {"id": patient}})
+    a = next((x for x in ((r or {}).get("data", {}).get("patient") or {}).get("alertesRecentes", []) if x["id"] == alerte["id"]), None)
+    attendu = "ESCALADEE" if suivi == "escalade" else "ACQUITTEE"
+    verifier(a is not None and a["statut"] == attendu, f"GraphQL alerte {attendu}", f"{a}")
+
+    statut, detail = gw.json("GET", f"/orchestrator/workflows/{wf_id}")
+    etapes = [(e["nom"], e["service"], e["statut"]) for e in detail["etapes"]]
+    suite = etapes[len(ETAPES_RDV if etat == "TERMINE" else ETAPES_AMBULANCE):]
+    if suivi == "escalade":
+        verifier(suite == [("CONTROLE_ACQUITTEMENT", "GraphQL", "REFUS"), ("ESCALADE", "AMQP", "OK")],
+                 "trace : CONTROLE_ACQUITTEMENT (REFUS) puis ESCALADE (OK) ajoutées", f"{suite}")
+    else:
+        verifier(suite == [("CONTROLE_ACQUITTEMENT", "GraphQL", "OK")], "trace : CONTROLE_ACQUITTEMENT (OK), pas d'escalade",
+                 f"{suite}")
+    verifier(detail["etat"] == etat, "trace : état du workflow inchangé", detail["etat"])
+
+    notifs = []
+    for _ in range(20):
+        statut, toutes = gw.json("GET", f"/notifications?alerteId={alerte['id']}")
+        notifs = [n for n in (toutes or []) if n.get("motif") == "ESCALADE"]
+        if suivi != "escalade" or len(notifs) >= 2:
+            break
+        time.sleep(0.5)
+    if suivi == "escalade":
+        verifier(sorted((n["destinataire"]["identifiant"], n["canal"]) for n in notifs) == [("MED-004", "EMAIL"), ("MED-004", "SMS")],
+                 "notifications : urgentiste prévenu par e-mail et SMS (motif ESCALADE)",
+                 "; ".join(f"{n['id']} {n['canal']} {n['adresse']}" for n in notifs))
+    else:
+        verifier(not notifs, "notifications : aucune escalade")
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--gateway", default=f"http://localhost:{port_gateway()}")
     parser.add_argument("--patients", nargs="+", default=["TN-0034567", "TN-0089012"])
+    parser.add_argument("--escalade", type=int, default=0, metavar="SECONDES",
+                        help="délai d'acquittement configuré sur la stack (P6.3) : 1re alerte escaladée, les autres acquittées")
     args = parser.parse_args()
 
     gw = Gateway(args.gateway)
@@ -246,8 +313,9 @@ def main():
     verifier(gw.requete("GET", "/api/creneaux")[0] == 401, "sans jeton : 401 (seule porte d'entrée sécurisée)")
     if not verifier(gw.connecter("medecin", "medecin_dev") == 200, "connexion « medecin » (JWT)"):
         return 1
-    for patient in args.patients:
-        scenario(gw, patient)
+    for i, patient in enumerate(args.patients):
+        suivi = None if not args.escalade else ("escalade" if i == 0 else "acquittement")
+        scenario(gw, patient, suivi, args.escalade)
 
     print(f"\n{'RÉSULTAT : CONFORME' if not echecs else f'RÉSULTAT : {len(echecs)} contrôle(s) en échec'}")
     for e in echecs:

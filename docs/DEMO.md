@@ -17,6 +17,7 @@ Ce que la démonstration montre, dans l'ordre du sujet :
 | 8 | Espace patient : créneaux, rendez-vous, ordonnances, profil | Service 2 REST (CRUD) |
 | 9 | Trace de chaque workflow, panne d'un service | Robustesse de l'orchestrateur |
 | 9.3 | Notifications asynchrones (RabbitMQ), service arrêté puis relancé | Bonus P6.1 (N.B. du sujet : services supplémentaires) |
+| 9.4 | Compensation du rendez-vous, acquittement et escalade d'une alerte | Bonus P6.3 (N.B. du sujet : complexifier l'orchestration) |
 | 10 | WSDL, OpenAPI, SDL, `.proto` | Documentation technique |
 
 Les commandes sont écrites pour **Git Bash** (Windows) ou un shell Unix, depuis la racine du dépôt.
@@ -339,6 +340,48 @@ curl -s -H "Authorization: Bearer $JETON" "$G/notifications?patientId=TN-0056789
 Variante : `docker compose stop rabbitmq`. Les alertes sont toujours prises en charge ; dans la trace, seule l'étape
 `NOTIFICATION` est en `ECHEC` (3 essais). Redémarrer avec `docker compose start rabbitmq`.
 
+### 9.4 Orchestration enrichie : acquittement, escalade, compensation (bonus P6.3)
+
+Pour la démonstration, raccourcir le délai d'acquittement (5 min par défaut, D57) avant le démarrage :
+
+```bash
+ORCHESTRATEUR_DELAI_ACQUITTEMENT=PT45S docker compose up -d orchestrator
+```
+
+**Acquittement.** Onglet A (médecin), panneau « Alertes en direct » : chaque nouvelle alerte porte un bouton
+**« Acquitter »**. Déclencher une alerte (étape 3) et cliquer « Acquitter » : la ligne affiche « Acquittée » ; dans la
+fiche du patient, l'alerte est marquée « Acquittée par MED-… ». À l'échéance, la trace du workflow reçoit l'étape
+`CONTROLE_ACQUITTEMENT` en `OK` (« acquittée par … : pas d'escalade »).
+
+**Escalade.** Déclencher une autre alerte et **ne pas** l'acquitter. Au bout du délai :
+- la ligne affiche « Escaladée → Dr Leila Jaziri » (événement SSE `escalade`), le bouton reste disponible ;
+- fiche du patient : alerte « Escaladée le … vers Dr Leila Jaziri » ; « Notifications envoyées » : deux notifications
+  « urgentiste de garde (escalade) », e-mail et SMS ;
+- trace : `CONTROLE_ACQUITTEMENT` (GraphQL, `REFUS`) puis `ESCALADE` (AMQP, `OK`), ajoutées après la fin du workflow,
+  dont l'état ne change pas ;
+- console RabbitMQ : file `notifications.escalades`.
+
+Variante (échéances conservées en base) : `docker compose restart orchestrator` pendant le délai ; l'escalade a lieu
+quand même. Avec `docker compose stop graphql-dashboard` à l'échéance, l'étape `CONTROLE_ACQUITTEMENT` est en `ECHEC`
+et l'escalade est reportée de 30 s jusqu'au retour du service.
+
+**Compensation (saga).** Il faut un créneau d'urgence libre aujourd'hui (le soir, il n'y en a plus : branche
+ambulance, rien à compenser). Arrêter le tableau de bord, puis déclencher une alerte :
+
+```bash
+docker compose stop graphql-dashboard
+docker compose run --rm -e SCENARIO= iot-simulator python -m capteur.simulateur --patient TN-0078901 --mesures 3 --critique-a 2
+curl -s -H "Authorization: Bearer $JETON" "$G/orchestrator/workflows?patientId=TN-0078901&limite=1"
+docker compose start graphql-dashboard
+```
+
+**Attendu** : workflow `ECHEC` ; étapes `CRENEAU_URGENCE` OK (`RDV-…`), `ALERTE_TABLEAU_DE_BORD` ECHEC ×3, puis
+`COMPENSATION` (REST) OK « RDV-… annulé (créneau libéré) » ; la cause se termine par « compensation : rendez-vous RDV-…
+annulé » ; `GET $G/api/rendez-vous/RDV-…` → 404 et le créneau est de nouveau proposé dans `GET /api/creneaux`.
+Une ambulance n'est jamais annulée.
+
+Remettre le délai par défaut à la fin : `docker compose up -d orchestrator`.
+
 ---
 
 ## 10. Documentation technique, servie par la gateway
@@ -374,6 +417,13 @@ Le test d'intégration exécute les étapes 2 à 4, 6 et 9.1 sans intervention e
 
 ```bash
 python -X utf8 scripts/test_integration.py
+```
+
+Avec l'escalade (9.4), sur une stack démarrée avec un délai court :
+
+```bash
+ORCHESTRATEUR_DELAI_ACQUITTEMENT=PT30S docker compose up -d orchestrator
+python -X utf8 scripts/test_integration.py --escalade 30
 ```
 
 **Attendu** : `CONFORME`, code de sortie 0.

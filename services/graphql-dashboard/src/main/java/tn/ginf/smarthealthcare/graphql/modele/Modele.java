@@ -16,6 +16,8 @@ public final class Modele {
     public enum StatutPriseEnCharge { PRISE_EN_CHARGE, A_REGULARISER }
     public enum ActionUrgence { CONSULTATION_URGENCE, AMBULANCE }
     public enum StatutCouverture { OUVERTS, EXPIRES, NON_AFFILIE }
+    /** Suivi d'une alerte par l'équipe médicale (P6.3, D57). */
+    public enum StatutAlerte { A_ACQUITTER, ESCALADEE, ACQUITTEE }
 
     public record Constante(String patientId, TypeMesure type, double valeur, OffsetDateTime horodatage) {}
 
@@ -41,8 +43,19 @@ public final class Modele {
     public record Traitement(String id, String patientId, String medecinId, String medicament, String dosage,
                              String posologie, LocalDate dateDebut, LocalDate dateFin, StatutTraitement statut) {}
 
+    /** Suivi P6.3 : escaladeeVersId = médecin prévenu lors de l'escalade (champ escaladeeVers du schéma). */
     public record Alerte(String id, String patientId, NiveauAlerte niveau, TypeMesure type, double valeur,
-                         double seuil, String message, OffsetDateTime horodatage) {}
+                         double seuil, String message, OffsetDateTime horodatage, StatutAlerte statut,
+                         OffsetDateTime acquitteeLe, String acquitteePar, OffsetDateTime escaladeeLe,
+                         String escaladeeVersId) {
+
+        /** Nouvelle alerte, pas encore suivie (A_ACQUITTER). */
+        public Alerte(String id, String patientId, NiveauAlerte niveau, TypeMesure type, double valeur, double seuil,
+                      String message, OffsetDateTime horodatage) {
+            this(id, patientId, niveau, type, valeur, seuil, message, horodatage, StatutAlerte.A_ACQUITTER, null, null,
+                    null, null);
+        }
+    }
 
     public record FicheUrgence(String id, String patientId, String alerteId, StatutPriseEnCharge statutPriseEnCharge,
                                ActionUrgence action, String identifiantRendezVous, OffsetDateTime dateRendezVous,

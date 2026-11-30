@@ -29,7 +29,7 @@ class PersistanceTest extends PostgresTest.BaseVide {
 
     @Test
     void schemaEtSeedEnBase() {
-        assertThat(jdbc.queryForObject("SELECT max(version) FROM flyway_schema_history", String.class)).isEqualTo("1");
+        assertThat(jdbc.queryForObject("SELECT max(version) FROM flyway_schema_history", String.class)).isEqualTo("2");
         assertThat(Map.of("service_hospitalier", compter("service_hospitalier"), "medecin", compter("medecin"),
                 "patient", compter("patient"), "traitement", compter("traitement")))
                 .isEqualTo(Map.of("service_hospitalier", 4, "medecin", 4, "patient", 8, "traitement", 10));

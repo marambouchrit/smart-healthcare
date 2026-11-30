@@ -238,3 +238,74 @@ describe('Fiche patient mise à jour en direct (P4.5)', () => {
     notifications.forEach((r) => r.flush([]));
   });
 });
+
+// Exemple du contrat contracts/sse/README.md (P6.3, D57)
+const ESCALADE = {
+  alerteId: 'ALR-000001',
+  patientId: 'TN-0012345',
+  niveau: 'CRITIQUE',
+  message: 'Fréquence cardiaque 168 bpm > 140 bpm',
+  delaiAcquittement: 'PT5M',
+  medecinId: 'MED-004',
+  medecin: 'Dr Leila Jaziri',
+  horodatage: '2026-11-22T17:25:02+01:00',
+};
+
+describe('Acquittement et escalade en direct (P6.3)', () => {
+  async function panneau() {
+    const { direct, http } = preparer();
+    direct.ouvrir();
+    const fixture = TestBed.createComponent(AlertesEnDirect);
+    http.expectOne((r) => r.url === '/graphql').flush({ data: { patients: [] } });
+    const es = FauxEventSource.derniere!;
+    es.ouvrir();
+    es.emettre('alerte', ALERTE);
+    es.emettre('prise-en-charge', PEC);
+    await fixture.whenStable();
+    const el = fixture.nativeElement as HTMLElement;
+    return { direct, http, es, fixture, el, ligne: () => el.querySelector('[data-direct="ALR-000001"]')! };
+  }
+
+  it("marque l'alerte escaladée à l'événement « escalade » (reçu deux fois : une seule mise à jour)", async () => {
+    const { direct, es, fixture, ligne } = await panneau();
+    const evenements: string[] = [];
+    direct.evenements.subscribe((e) => evenements.push(e.type));
+    es.emettre('escalade', ESCALADE);
+    es.emettre('escalade', ESCALADE);
+    await fixture.whenStable();
+    expect(ligne().querySelector('[data-suivi]')?.textContent).toContain('Escaladée → Dr Leila Jaziri');
+    expect(ligne().querySelector('[data-acquitter]')).not.toBeNull();
+    expect(direct.alertes()[0].escalade?.medecinId).toBe('MED-004');
+    expect(evenements).toEqual(['escalade', 'escalade']);
+  });
+
+  it('« Acquitter » envoie la mutation du contrat avec le compte connecté, puis affiche « Acquittée »', async () => {
+    const { http, fixture, ligne } = await panneau();
+    (ligne().querySelector('[data-acquitter]') as HTMLButtonElement).click();
+    const req = http.expectOne((r) => r.url === '/graphql');
+    expect(req.request.body.query).toContain('acquitterAlerte(identifiantAlerte: $id, acquitteePar: $par)');
+    expect(req.request.body.variables).toEqual({ id: 'ALR-000001', par: 'MED-001' });
+    req.flush({
+      data: {
+        acquitterAlerte: {
+          id: 'ALR-000001', statut: 'ACQUITTEE', acquitteeLe: '2026-11-22T17:21:00+01:00', acquitteePar: 'MED-001',
+          escaladeeLe: null, escaladeeVers: null,
+        },
+      },
+    });
+    await fixture.whenStable();
+    expect(ligne().querySelector('[data-suivi]')?.textContent).toContain('Acquittée');
+    expect(ligne().querySelector('[data-acquitter]')).toBeNull();
+  });
+
+  it("affiche l'erreur GraphQL si l'alerte n'est pas encore dans le tableau de bord", async () => {
+    const { http, fixture, ligne } = await panneau();
+    (ligne().querySelector('[data-acquitter]') as HTMLButtonElement).click();
+    http
+      .expectOne((r) => r.url === '/graphql')
+      .flush({ errors: [{ message: 'Alerte inconnue : ALR-000001', extensions: { classification: 'NOT_FOUND' } }] });
+    await fixture.whenStable();
+    expect(ligne().textContent).toContain('Acquittement impossible : Alerte inconnue : ALR-000001');
+    expect(ligne().querySelector('[data-acquitter]')).not.toBeNull();
+  });
+});

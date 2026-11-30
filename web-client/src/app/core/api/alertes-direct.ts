@@ -34,15 +34,34 @@ export interface EvenementPriseEnCharge {
   horodatage: string;
 }
 
+/** Alerte non acquittée dans le délai, signalée à l'urgentiste de garde (P6.3, D57). */
+export interface EvenementEscalade {
+  alerteId: string;
+  patientId: string;
+  niveau: 'URGENT' | 'CRITIQUE';
+  message: string;
+  /** Durée ISO 8601 (PT5M). */
+  delaiAcquittement: string;
+  medecinId: string;
+  medecin: string;
+  horodatage: string;
+}
+
 export type EvenementDirect =
   | { type: 'alerte'; donnees: EvenementAlerte }
-  | { type: 'prise-en-charge'; donnees: EvenementPriseEnCharge };
+  | { type: 'prise-en-charge'; donnees: EvenementPriseEnCharge }
+  | { type: 'escalade'; donnees: EvenementEscalade };
 
-/** Alerte reçue en direct, complétée par le résultat de sa prise en charge quand il arrive. */
+/**
+ * Alerte reçue en direct, complétée par le résultat de sa prise en charge quand il arrive, puis par son suivi
+ * (P6.3) : acquittée depuis cet écran, ou escaladée si personne ne l'a acquittée à temps.
+ */
 export interface AlerteEnDirect {
   alerte: EvenementAlerte;
   priseEnCharge: EvenementPriseEnCharge | null;
   recueLe: number;
+  escalade?: EvenementEscalade;
+  acquittee?: boolean;
 }
 
 export type EtatConnexion = 'ferme' | 'connexion' | 'ouvert' | 'erreur';
@@ -98,6 +117,12 @@ export class AlertesDirectService implements OnDestroy {
     };
     source.addEventListener('alerte', (e) => this.recevoirAlerte(e as MessageEvent<string>));
     source.addEventListener('prise-en-charge', (e) => this.recevoirPriseEnCharge(e as MessageEvent<string>));
+    source.addEventListener('escalade', (e) => this.recevoirEscalade(e as MessageEvent<string>));
+  }
+
+  /** P6.3 : alerte acquittée par ce médecin (après la réponse de la mutation GraphQL). */
+  marquerAcquittee(alerteId: string): void {
+    this.alertes.update((liste) => liste.map((a) => (a.alerte.id === alerteId ? { ...a, acquittee: true } : a)));
   }
 
   fermer(): void {
@@ -135,6 +160,16 @@ export class AlertesDirectService implements OnDestroy {
       liste.map((a) => (a.alerte.id === pec.alerteId ? { ...a, priseEnCharge: pec } : a)),
     );
     this.flux.next({ type: 'prise-en-charge', donnees: pec });
+  }
+
+  /** P6.3 : un même événement peut arriver deux fois (nouvel essai après une panne) : traité par alerteId. */
+  private recevoirEscalade(e: MessageEvent<string>): void {
+    const escalade = lire<EvenementEscalade>(e.data);
+    if (!escalade) return;
+    this.alertes.update((liste) =>
+      liste.map((a) => (a.alerte.id === escalade.alerteId ? { ...a, escalade } : a)),
+    );
+    this.flux.next({ type: 'escalade', donnees: escalade });
   }
 }
 

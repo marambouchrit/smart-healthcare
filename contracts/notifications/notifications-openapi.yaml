@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Service Notifications — notifications envoyées
-  version: 1.0.0
+  version: 1.1.0
   description: |
     Lecture des notifications envoyées par le service Notifications (P6.1, D56). Elles sont créées uniquement à
     partir des messages `PriseEnChargeTerminee` reçus de RabbitMQ (contracts/notifications/asyncapi.yaml) ; cette API
@@ -51,9 +51,20 @@ paths:
                 type: array
                 items: { $ref: '#/components/schemas/Notification' }
               example:
+                - id: NOT-000003
+                  alerteId: ALR-000001
+                  patientId: TN-0012345
+                  motif: ESCALADE
+                  etatPriseEnCharge: TERMINE
+                  destinataire: { type: MEDECIN, identifiant: MED-004, nom: Dr Leila Jaziri, lien: null }
+                  canal: SMS
+                  adresse: +216 71 000 104
+                  contenu: "ESCALADE : alerte CRITIQUE non acquittée depuis 5 min pour Hédi Mansouri (TN-0012345) : Fréquence cardiaque 165 bpm > 140 bpm. Merci d'intervenir."
+                  envoyeeLe: '2026-11-30T16:37:02+01:00'
                 - id: NOT-000002
                   alerteId: ALR-000001
                   patientId: TN-0012345
+                  motif: PRISE_EN_CHARGE
                   etatPriseEnCharge: TERMINE
                   destinataire: { type: FAMILLE, identifiant: null, nom: Sami Mansouri, lien: ENFANT }
                   canal: SMS
@@ -63,6 +74,7 @@ paths:
                 - id: NOT-000001
                   alerteId: ALR-000001
                   patientId: TN-0012345
+                  motif: PRISE_EN_CHARGE
                   etatPriseEnCharge: TERMINE
                   destinataire: { type: MEDECIN, identifiant: MED-001, nom: Dr Amine Ben Salah, lien: null }
                   canal: EMAIL
@@ -92,15 +104,21 @@ components:
   schemas:
     Notification:
       type: object
-      required: [id, alerteId, patientId, etatPriseEnCharge, destinataire, canal, adresse, contenu, envoyeeLe]
+      required: [id, alerteId, patientId, motif, etatPriseEnCharge, destinataire, canal, adresse, contenu, envoyeeLe]
       properties:
         id: { type: string, pattern: '^NOT-[0-9]{6}$', example: NOT-000001 }
         alerteId: { type: string, pattern: '^ALR-[0-9]{6}$' }
         patientId: { type: string, pattern: '^TN-[0-9]{7}$' }
+        motif:
+          type: string
+          enum: [PRISE_EN_CHARGE, ESCALADE]
+          description: |
+            PRISE_EN_CHARGE : fin du workflow (médecin traitant, famille) ; ESCALADE : alerte non acquittée dans le
+            délai, urgentiste de garde prévenu par e-mail et SMS (P6.3, D57).
         etatPriseEnCharge: { type: string, enum: [TERMINE, AMBULANCE, ECHEC] }
         destinataire: { $ref: '#/components/schemas/Destinataire' }
         canal: { type: string, enum: [EMAIL, SMS] }
-        adresse: { type: string, description: E-mail du médecin ou téléphone du contact familial. }
+        adresse: { type: string, description: "E-mail du médecin, ou téléphone (SMS) du contact familial ou de l'urgentiste." }
         contenu: { type: string, description: Texte envoyé (simulé). }
         envoyeeLe: { type: string, format: date-time }
 

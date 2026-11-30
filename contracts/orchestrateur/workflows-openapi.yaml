@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Orchestrateur — trace des workflows de prise en charge
-  version: 1.0.0
+  version: 1.1.0
   description: |
     Trace de chaque instance du workflow « prise en charge automatisée d'une alerte médicale » (P5.3, D54) :
     une instance par alerte reçue du service de télémétrie, avec chaque étape (service appelé, durée,
@@ -103,8 +103,13 @@ components:
         COUVERTURE (GraphQL mettreAJourCouverture), FICHE_URGENCE (GraphQL creerFicheUrgence),
         NOTIFICATION (AMQP : message publié sur RabbitMQ à la fin du workflow, quel que soit son état, P6.1, D56 ;
         contracts/notifications/asyncapi.yaml). Une étape NOTIFICATION en ECHEC ne change pas l'état du workflow.
+        P6.3 (D57) : COMPENSATION (REST DELETE /api/rendez-vous/{id} : annulation du rendez-vous d'urgence quand une
+        étape suivante échoue ; le workflow reste ECHEC) ; à l'échéance du délai d'acquittement, ajoutées après la fin
+        du workflow sans changer son état : CONTROLE_ACQUITTEMENT (GraphQL escaladerAlerte : OK si l'alerte a été
+        acquittée à temps, REFUS si elle ne l'a pas été et vient d'être escaladée) puis ESCALADE (AMQP : message
+        AlerteEscaladee publié). Une panne pendant l'escalade donne une étape ECHEC et un nouvel essai plus tard.
       enum: [ALERTE_RECUE, DROITS_CNAM, CRENEAU_URGENCE, AMBULANCE, ALERTE_TABLEAU_DE_BORD, COUVERTURE, FICHE_URGENCE,
-             NOTIFICATION]
+             NOTIFICATION, COMPENSATION, CONTROLE_ACQUITTEMENT, ESCALADE]
 
     StatutEtape:
       type: string

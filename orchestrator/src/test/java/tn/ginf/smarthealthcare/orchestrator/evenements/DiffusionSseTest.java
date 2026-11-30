@@ -64,6 +64,22 @@ class DiffusionSseTest {
                         + "\"message\":\"Fréquence cardiaque 168 bpm > 140 bpm\",\"horodatage\":\"2026-11-22T17:20:00+01:00\"}");
     }
 
+    /** P6.3 (D57) : événement « escalade » du contrat contracts/sse/README.md. */
+    @Test
+    void escaladeDiffuseeAuFormatDuContrat() throws Exception {
+        MvcResult r = abonner();
+        diffusion.escalade(new tn.ginf.smarthealthcare.orchestrator.workflow.Ports.EscaladeDiffusee("ALR-000001",
+                "TN-0012345", "CRITIQUE", "Fréquence cardiaque 168 bpm > 140 bpm", java.time.Duration.ofMinutes(5),
+                "MED-004", "Dr Leila Jaziri", OffsetDateTime.parse("2026-11-22T17:25:02+01:00")));
+
+        assertThat(lignes(r)).containsSubsequence(
+                "event:escalade",
+                "id:ALR-000001",
+                "data:{\"alerteId\":\"ALR-000001\",\"patientId\":\"TN-0012345\",\"niveau\":\"CRITIQUE\","
+                        + "\"message\":\"Fréquence cardiaque 168 bpm > 140 bpm\",\"delaiAcquittement\":\"PT5M\","
+                        + "\"medecinId\":\"MED-004\",\"medecin\":\"Dr Leila Jaziri\",\"horodatage\":\"2026-11-22T17:25:02+01:00\"}");
+    }
+
     @Test
     void priseEnChargeTermineeEtAmbulance() throws Exception {
         MvcResult r = abonner();

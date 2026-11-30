@@ -98,6 +98,35 @@ class PublicationRabbitTest {
         assertThat(p.get("erreur").isNull()).isTrue();
     }
 
+    /** P6.3 (D57) : message AlerteEscaladee, clé alerte.escaladee, champs du contrat dans l'ordre. */
+    @Test
+    void escaladeConformeAuContrat() throws Exception {
+        TopicExchange exchange = new TopicExchange(EXCHANGE, true, false);
+        Queue file = new Queue("test.escalades", true);
+        admin.declareExchange(exchange);
+        admin.declareQueue(file);
+        admin.declareBinding(BindingBuilder.bind(file).to(exchange).with("alerte.escaladee"));
+
+        var echeance = new Ports.EscaladePlanifiee(12, ALERTE, "AMBULANCE", Duration.ofMinutes(5),
+                OffsetDateTime.parse("2026-11-30T21:15:01+01:00"));
+        publication(connexions).publier(new Ports.AlerteEscaladee(echeance, "MED-004",
+                OffsetDateTime.parse("2026-11-30T20:15:02.456Z")));
+
+        Message recu = new RabbitTemplate(connexions).receive("test.escalades", 5000);
+        assertThat(recu).isNotNull();
+        assertThat(recu.getMessageProperties().getReceivedRoutingKey()).isEqualTo("alerte.escaladee");
+        assertThat(recu.getMessageProperties().getReceivedDeliveryMode()).isEqualTo(MessageDeliveryMode.PERSISTENT);
+        assertThat(recu.getMessageProperties().getType()).isEqualTo("alerte-escaladee");
+        assertThat(recu.getMessageProperties().getMessageId()).isEqualTo("ALR-000042");
+        JsonNode p = new ObjectMapper().readTree(recu.getBody());
+        assertThat(p.fieldNames()).toIterable().containsExactly("alerteId", "patientId", "niveau", "type", "message",
+                "horodatageAlerte", "workflowId", "etatPriseEnCharge", "delaiAcquittement", "medecinId", "escaladeeLe");
+        assertThat(p.get("workflowId").asText()).isEqualTo("WF-000012");
+        assertThat(p.get("delaiAcquittement").asText()).isEqualTo("PT5M");
+        assertThat(p.get("escaladeeLe").asText()).isEqualTo("2026-11-30T21:15:02+01:00");
+        assertThat(p.get("etatPriseEnCharge").asText()).isEqualTo("AMBULANCE");
+    }
+
     @Test
     void sansFileDestinataireLeMessageNEstPasPerduSilencieusement() {
         admin.declareExchange(new TopicExchange("test.sans-file", true, false));

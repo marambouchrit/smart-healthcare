@@ -22,7 +22,7 @@ import tn.ginf.smarthealthcare.orchestrator.workflow.Ports.PriseEnCharge;
  * (P3.5, D6, D45 ; format : contracts/sse/README.md).
  */
 @Component
-public class DiffusionSse implements Ports.Diffusion {
+public class DiffusionSse implements Ports.Diffusion, Ports.DiffusionEscalade {
 
     private static final Logger log = LoggerFactory.getLogger(DiffusionSse.class);
 
@@ -36,6 +36,10 @@ public class DiffusionSse implements Ports.Diffusion {
     record EvenementPriseEnCharge(String alerteId, String patientId, String etat, boolean aRegulariser,
                                   String rendezVousId, String debutRendezVous, String ficheId,
                                   String interventionId, String arriveeEstimee, String horodatage) {}
+
+    /** Événement « escalade » (P6.3, D57). */
+    record EvenementEscalade(String alerteId, String patientId, String niveau, String message, String delaiAcquittement,
+                             String medecinId, String medecin, String horodatage) {}
 
     private final List<SseEmitter> abonnes = new CopyOnWriteArrayList<>();
     private final ObjectMapper json;
@@ -71,6 +75,12 @@ public class DiffusionSse implements Ports.Diffusion {
         diffuser("prise-en-charge", p.alerteId(), new EvenementPriseEnCharge(p.alerteId(), p.patientId(), p.etat(),
                 p.aRegulariser(), p.rendezVousId(), date(p.debutRendezVous()), p.ficheId(), p.interventionId(),
                 date(p.arriveeEstimee()), date(p.horodatage())));
+    }
+
+    @Override
+    public void escalade(Ports.EscaladeDiffusee e) {
+        diffuser("escalade", e.alerteId(), new EvenementEscalade(e.alerteId(), e.patientId(), e.niveau(), e.message(),
+                e.delai().toString(), e.medecinId(), e.medecin(), date(e.horodatage())));
     }
 
     /** Commentaire périodique : garde la connexion ouverte à travers la gateway et détecte les clients partis. */

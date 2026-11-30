@@ -28,3 +28,11 @@ mutation CreerFicheUrgence {
     identifiantRendezVous: "RDV-0001", dateRendezVous: "2026-11-17T11:00:00+01:00"
   }) { id action patient { nom } alerte { message } creeeLe }
 }
+
+# P6.3 (D57) : à l'échéance du délai d'acquittement, escalade vers l'urgentiste de garde (seulement si A_ACQUITTER)
+mutation EscaladerAlerte {
+  escaladerAlerte(identifiantAlerte: "ALR-0001", identifiantMedecin: "MED-004") {
+    id statut acquitteeLe acquitteePar escaladeeLe
+    escaladeeVers { id nom prenom service { libelle } }
+  }
+}

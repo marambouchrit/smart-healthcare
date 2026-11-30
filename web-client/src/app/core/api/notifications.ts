@@ -18,6 +18,8 @@ export interface Notification {
   id: string;
   alerteId: string;
   patientId: string;
+  /** ESCALADE : alerte non acquittée, urgentiste de garde prévenu (P6.3, D57). */
+  motif: 'PRISE_EN_CHARGE' | 'ESCALADE';
   etatPriseEnCharge: 'TERMINE' | 'AMBULANCE' | 'ECHEC';
   destinataire: Destinataire;
   canal: 'EMAIL' | 'SMS';

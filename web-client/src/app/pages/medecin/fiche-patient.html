@@ -128,6 +128,8 @@
               <strong>{{ n.destinataire.nom }}</strong>
               @if (n.destinataire.type === 'FAMILLE') {
                 <span class="discret"> · famille{{ n.destinataire.lien ? ', ' + LIEN[n.destinataire.lien] : '' }}</span>
+              } @else if (n.motif === 'ESCALADE') {
+                <span class="discret"> · urgentiste de garde (escalade)</span>
               } @else {
                 <span class="discret"> · médecin traitant</span>
               }
@@ -135,6 +137,9 @@
               <div class="discret">{{ n.canal === 'SMS' ? 'SMS' : 'E-mail' }} à {{ n.adresse }} · {{ dateHeure(n.envoyeeLe) }} · {{ n.alerteId }}</div>
             </div>
             <div class="actions">
+              @if (n.motif === 'ESCALADE') {
+                <span class="badge critique">Escalade</span>
+              }
               <span class="badge">{{ n.canal === 'SMS' ? 'SMS' : 'E-mail' }}</span>
             </div>
           </li>
@@ -158,6 +163,25 @@
                 </span>
                 {{ a.message }}
                 <div class="discret">{{ a.id }} · {{ dateHeure(a.horodatage) }}</div>
+                @if (a.escaladeeVers) {
+                  <div class="discret" data-escalade>
+                    Escaladée le {{ dateHeure(a.escaladeeLe!) }} vers Dr {{ a.escaladeeVers.prenom }} {{ a.escaladeeVers.nom }}
+                  </div>
+                }
+                @if (a.statut === 'ACQUITTEE') {
+                  <div class="discret" data-acquittement>Acquittée par {{ a.acquitteePar }} le {{ dateHeure(a.acquitteeLe!) }}</div>
+                }
+                @if (erreurAcquittement()?.alerte === a.id) {
+                  <div class="bandeau erreur" role="status">{{ erreurAcquittement()!.message }}</div>
+                }
+              </div>
+              <div class="actions">
+                <span class="badge" [class.ok]="a.statut === 'ACQUITTEE'" [class.critique]="a.statut === 'ESCALADEE'"
+                      [attr.data-statut]="a.statut">{{ STATUT_ALERTE[a.statut] }}</span>
+                @if (a.statut !== 'ACQUITTEE') {
+                  <button type="button" class="secondaire" [attr.data-acquitter]="a.id"
+                          [disabled]="acquittementEnCours() === a.id" (click)="acquitter(a.id)">Acquitter</button>
+                }
               </div>
             </li>
           }

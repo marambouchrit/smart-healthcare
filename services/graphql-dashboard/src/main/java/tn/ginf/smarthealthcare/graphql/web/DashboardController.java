@@ -28,7 +28,7 @@ import tn.ginf.smarthealthcare.graphql.web.Erreurs.NonTrouve;
 
 /**
  * Query patient(id) (dossier consolidé, P2.GQL.1) ; mutations de l'orchestrateur : enregistrerAlerte, creerFicheUrgence,
- * enregistrerConstantes (D18), mettreAJourCouverture.
+ * enregistrerConstantes (D18), mettreAJourCouverture, escaladerAlerte (P6.3) ; du client web : acquitterAlerte (P6.3).
  * patients(filtres), services et historiqueSoins : P2.GQL.2 et P2.GQL.3.
  */
 @Controller
@@ -83,6 +83,37 @@ public class DashboardController {
         return f;
     }
 
+    /** P6.3 (D57) : le médecin prend l'alerte en compte depuis le client web ; idempotent. */
+    @MutationMapping
+    public Alerte acquitterAlerte(@Argument String identifiantAlerte, @Argument String acquitteePar) {
+        String par = acquitteePar == null ? "" : acquitteePar.strip();
+        if (par.isEmpty() || par.length() > 50) {
+            throw new Erreurs.Invalide("acquitteePar doit contenir de 1 à 50 caractères.");
+        }
+        exigerAlerte(identifiantAlerte);
+        if (vue.acquitter(identifiantAlerte, par, OffsetDateTime.now(horloge).withNano(0))) {
+            log.info("acquitterAlerte {} par {}", identifiantAlerte, par);
+        } else {
+            log.info("acquitterAlerte {} : déjà acquittée, inchangée", identifiantAlerte);
+        }
+        return vue.alerte(identifiantAlerte).orElseThrow();
+    }
+
+    /**
+     * P6.3 (D57) : l'orchestrateur, à l'échéance du délai d'acquittement. N'escalade que si l'alerte est encore
+     * A_ACQUITTER ; sinon elle est renvoyée inchangée et l'appelant lit son statut.
+     */
+    @MutationMapping
+    public Alerte escaladerAlerte(@Argument String identifiantAlerte, @Argument String identifiantMedecin) {
+        exigerAlerte(identifiantAlerte);
+        vue.medecin(identifiantMedecin).orElseThrow(() -> new NonTrouve("Médecin inconnu : " + identifiantMedecin));
+        boolean escaladee = vue.escalader(identifiantAlerte, identifiantMedecin, OffsetDateTime.now(horloge).withNano(0));
+        Alerte a = vue.alerte(identifiantAlerte).orElseThrow();
+        log.info("escaladerAlerte {} → {} : {}", identifiantAlerte, identifiantMedecin,
+                escaladee ? "escaladée" : "inchangée (statut " + a.statut() + ")");
+        return a;
+    }
+
     @MutationMapping
     public List<Constante> enregistrerConstantes(@Argument String identifiantPatient, @Argument List<ConstanteInput> constantes) {
         exigerPatient(identifiantPatient);
@@ -106,6 +137,10 @@ public class DashboardController {
         vue.enregistrer(c);
         log.info("mettreAJourCouverture patient={} statut={} taux={} %", c.patientId(), c.statut(), c.tauxRemboursement());
         return c;
+    }
+
+    private void exigerAlerte(String id) {
+        vue.alerte(id).orElseThrow(() -> new NonTrouve("Alerte inconnue : " + id));
     }
 
     private void exigerPatient(String id) {
@@ -147,6 +182,12 @@ public class DashboardController {
 
     @SchemaMapping(typeName = "FicheUrgence", field = "patient")
     public Patient patientDeLaFiche(FicheUrgence f) { return vue.patient(f.patientId()).orElseThrow(); }
+
+    /** P6.3 : médecin prévenu lors de l'escalade ; null si l'alerte n'a pas été escaladée. */
+    @SchemaMapping(typeName = "Alerte", field = "escaladeeVers")
+    public Medecin escaladeeVers(Alerte a) {
+        return a.escaladeeVersId() == null ? null : vue.medecin(a.escaladeeVersId()).orElse(null);
+    }
 
     @SchemaMapping(typeName = "FicheUrgence", field = "alerte")
     public Alerte alerteDeLaFiche(FicheUrgence f) { return vue.alerte(f.alerteId()).orElseThrow(); }

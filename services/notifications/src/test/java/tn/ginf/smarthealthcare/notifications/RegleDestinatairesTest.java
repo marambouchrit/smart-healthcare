@@ -30,6 +30,38 @@ class RegleDestinatairesTest {
                 t.plusSeconds(1));
     }
 
+    static tn.ginf.smarthealthcare.notifications.domaine.AlerteEscaladee escalade(String patient, String etat, String medecin) {
+        OffsetDateTime t = OffsetDateTime.parse("2026-11-30T16:32:00+01:00");
+        return new tn.ginf.smarthealthcare.notifications.domaine.AlerteEscaladee("ALR-000001", patient, "CRITIQUE",
+                "FREQUENCE_CARDIAQUE", "Fréquence cardiaque 165 bpm > 140 bpm", t, "WF-000001", etat,
+                java.time.Duration.ofMinutes(5), medecin, t.plusMinutes(5));
+    }
+
+    /** P6.3 (D57) : l'urgentiste de garde reçoit un e-mail et un SMS (coordonnées du seed). */
+    @Test
+    void escaladeUrgentisteParEmailEtSms() {
+        List<NotificationAEnvoyer> l = regle.destinataires(escalade("TN-0012345", "TERMINE", "MED-004"));
+        assertThat(l).extracting(NotificationAEnvoyer::canal).containsExactly(
+                RegleDestinataires.Canal.EMAIL, RegleDestinataires.Canal.SMS);
+        assertThat(l).extracting(NotificationAEnvoyer::adresse).containsExactly("l.jaziri@hopital.example", "+216 71 000 104");
+        assertThat(l).allSatisfy(n -> {
+            assertThat(n.type()).isEqualTo(RegleDestinataires.TypeDestinataire.MEDECIN);
+            assertThat(n.destinataireId()).isEqualTo("MED-004");
+            assertThat(n.nom()).isEqualTo("Dr Leila Jaziri");
+            // texte de l'exemple du contrat contracts/notifications/notifications-openapi.yaml (NOT-000003)
+            assertThat(n.contenu()).isEqualTo("ESCALADE : alerte CRITIQUE non acquittée depuis 5 min pour Hédi Mansouri "
+                    + "(TN-0012345) : Fréquence cardiaque 165 bpm > 140 bpm. Merci d'intervenir.");
+        });
+        assertThat(regle.destinataires(escalade("TN-0012345", "ECHEC", "MED-004")).get(0).contenu())
+                .contains("Prise en charge automatique en échec. Merci d'intervenir.");
+    }
+
+    @Test
+    void escaladeVersUnMedecinInconnuMessageInvalide() {
+        assertThatThrownBy(() -> regle.destinataires(escalade("TN-0012345", "TERMINE", "MED-999")))
+                .isInstanceOf(PriseEnChargeTerminee.MessageInvalideException.class).hasMessageContaining("MED-999");
+    }
+
     @Test
     void alerteCritiqueMedecinParEmailEtFamilleParSms() {
         List<NotificationAEnvoyer> l = regle.destinataires(message("TN-0012345", "CRITIQUE", "TERMINE", false));

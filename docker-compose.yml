@@ -125,6 +125,9 @@ services:
       ORCHESTRATEUR_RABBITMQ_HOTE: rabbitmq
       ORCHESTRATEUR_RABBITMQ_UTILISATEUR: ${RABBITMQ_UTILISATEUR:-smart_healthcare}
       ORCHESTRATEUR_RABBITMQ_MOT_DE_PASSE: ${RABBITMQ_MOT_DE_PASSE:-smart_healthcare_dev}
+      # Escalade des alertes non acquittées (P6.3, D57) : délai réglable pour la démonstration (durée ISO 8601)
+      ORCHESTRATEUR_DELAI_ACQUITTEMENT: ${ORCHESTRATEUR_DELAI_ACQUITTEMENT:-PT5M}
+      ORCHESTRATEUR_MEDECIN_ESCALADE: ${ORCHESTRATEUR_MEDECIN_ESCALADE:-MED-004}
     depends_on:
       postgres:
         condition: service_healthy

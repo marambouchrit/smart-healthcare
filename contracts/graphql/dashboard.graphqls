@@ -34,6 +34,16 @@ enum StatutPriseEnCharge {
   A_REGULARISER
 }
 
+"""Suivi d'une alerte par l'équipe médicale (P6.3, D57)."""
+enum StatutAlerte {
+  "En attente : aucun médecin ne l'a encore prise en compte."
+  A_ACQUITTER
+  "Non acquittée dans le délai : signalée au médecin urgentiste de garde ; peut encore être acquittée."
+  ESCALADEE
+  "Prise en compte par un médecin (bouton « Acquitter » du client web)."
+  ACQUITTEE
+}
+
 """Action déclenchée par l'orchestrateur via le service REST."""
 enum ActionUrgence {
   CONSULTATION_URGENCE
@@ -96,6 +106,14 @@ type Alerte {
   seuil: Float!
   message: String!
   horodatage: DateTime!
+  "Suivi par l'équipe médicale (P6.3) : A_ACQUITTER à l'enregistrement."
+  statut: StatutAlerte!
+  acquitteeLe: DateTime
+  "Identifiant de connexion du compte qui a acquitté l'alerte."
+  acquitteePar: String
+  escaladeeLe: DateTime
+  "Médecin prévenu lors de l'escalade (urgentiste de garde)."
+  escaladeeVers: Medecin
 }
 
 type Traitement {
@@ -205,11 +223,24 @@ type Query {
   services: [ServiceHospitalier!]!
 }
 
-"""Mutations appelées uniquement par l'orchestrateur (D5)."""
+"""
+Mutations appelées par l'orchestrateur (D5), sauf acquitterAlerte, appelée par le client web du médecin (P6.3, D57).
+"""
 type Mutation {
   "Dernières valeurs mesurées, transmises périodiquement par l'orchestrateur (D18)."
   enregistrerConstantes(identifiantPatient: ID!, constantes: [ConstanteInput!]!): [Constante!]!
   enregistrerAlerte(alerte: AlerteInput!): Alerte!
   mettreAJourCouverture(couverture: CouvertureInput!): Couverture!
   creerFicheUrgence(fiche: FicheUrgenceInput!): FicheUrgence!
+  """
+  Client web : le médecin prend l'alerte en compte (A_ACQUITTER ou ESCALADEE → ACQUITTEE).
+  Idempotent : une alerte déjà acquittée est renvoyée inchangée (premier acquittement conservé).
+  acquitteePar : identifiant de connexion, 1 à 50 caractères.
+  """
+  acquitterAlerte(identifiantAlerte: ID!, acquitteePar: String!): Alerte!
+  """
+  Orchestrateur, à l'échéance du délai d'acquittement (P6.3) : A_ACQUITTER → ESCALADEE vers ce médecin.
+  Atomique : une alerte déjà ACQUITTEE ou ESCALADEE est renvoyée inchangée ; l'appelant lit le statut renvoyé.
+  """
+  escaladerAlerte(identifiantAlerte: ID!, identifiantMedecin: ID!): Alerte!
 }

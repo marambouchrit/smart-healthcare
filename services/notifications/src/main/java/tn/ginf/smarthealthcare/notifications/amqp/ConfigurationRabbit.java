@@ -15,6 +15,7 @@ import org.springframework.context.annotation.Configuration;
  * change si elle existe déjà). L'orchestrateur déclare le même exchange : peu importe qui démarre en premier.
  * <pre>
  *  exchange topic « smart-healthcare.prises-en-charge » ──(prise-en-charge.#)──► file « notifications.prises-en-charge »
+ *                                                 ──(alerte.escaladee)───► file « notifications.escalades » (P6.3)
  *  message rejeté ──► exchange fanout « …dlx » ──► file « notifications.prises-en-charge.rejetes »
  * </pre>
  */
@@ -35,6 +36,18 @@ public class ConfigurationRabbit {
     Queue fileNotifications(@Value("${notifications.file}") String nom,
                             @Value("${notifications.exchange-rejets}") String exchangeRejets) {
         return QueueBuilder.durable(nom).deadLetterExchange(exchangeRejets).build();
+    }
+
+    /** P6.3 (D57) : messages AlerteEscaladee, même file de lettres mortes. */
+    @Bean
+    Queue fileEscalades(@Value("${notifications.file-escalades}") String nom,
+                        @Value("${notifications.exchange-rejets}") String exchangeRejets) {
+        return QueueBuilder.durable(nom).deadLetterExchange(exchangeRejets).build();
+    }
+
+    @Bean
+    Binding liaisonEscalades(Queue fileEscalades, TopicExchange exchangePrisesEnCharge) {
+        return BindingBuilder.bind(fileEscalades).to(exchangePrisesEnCharge).with("alerte.escaladee");
     }
 
     @Bean

@@ -40,6 +40,14 @@ class PannesClientsTest {
         repondre("/invalide/api/urgences", 400, "{\"type\":\"/problemes/requete-invalide\",\"status\":400}");
         repondre("/graphql-erreur", 200, "{\"errors\":[{\"message\":\"Aucun patient TN-9999999\"}]}");
         repondre("/graphql-panne", 502, "");
+        // P6.3 : compensation (DELETE) et escaladerAlerte
+        repondre("/annule/api/rendez-vous/RDV-000001", 204, "");
+        repondre("/deja-annule/api/rendez-vous/RDV-000001", 404, "{\"type\":\"/problemes/non-trouve\",\"status\":404}");
+        repondre("/indisponible/api/rendez-vous/RDV-000001", 503, "{}");
+        repondre("/graphql-escalade", 200, "{\"data\":{\"escaladerAlerte\":{\"statut\":\"ESCALADEE\",\"acquitteeLe\":null,"
+                + "\"acquitteePar\":null,\"escaladeeVers\":{\"id\":\"MED-004\",\"nom\":\"Jaziri\",\"prenom\":\"Leila\"}}}}");
+        repondre("/graphql-acquittee", 200, "{\"data\":{\"escaladerAlerte\":{\"statut\":\"ACQUITTEE\","
+                + "\"acquitteeLe\":\"2026-11-22T17:22:00+01:00\",\"acquitteePar\":\"medecin\",\"escaladeeVers\":null}}}");
         serveur.createContext("/lent/api/urgences", echange -> {
             try {
                 Thread.sleep(2_000);   // plus long que le délai de réponse (500 ms)
@@ -124,6 +132,27 @@ class PannesClientsTest {
         assertThatThrownBy(() -> portail(url("/invalide")).reserverUrgence(ALERTE, false))
                 .isInstanceOf(HttpClientErrorException.BadRequest.class)
                 .isNotInstanceOf(ServiceIndisponibleException.class);
+    }
+
+    /** P6.3 : annulation idempotente (404 = déjà annulé) ; 503 = panne technique, réessayable. */
+    @Test
+    void compensationAnnulationDuRendezVous() {
+        portail(url("/annule")).annulerRendezVous("RDV-000001");
+        portail(url("/deja-annule")).annulerRendezVous("RDV-000001");
+        assertThatThrownBy(() -> portail(url("/indisponible")).annulerRendezVous("RDV-000001"))
+                .isInstanceOfSatisfying(ServiceIndisponibleException.class, e -> assertThat(e.requeteEnvoyee()).isTrue());
+    }
+
+    @Test
+    void escaladerAlerteLitLeSuivi() {
+        var escaladee = new ClientTableauDeBordGraphql(builder(), url("/graphql-escalade")).escalader("ALR-000001", "MED-004");
+        assertThat(escaladee).isEqualTo(new tn.ginf.smarthealthcare.orchestrator.workflow.Ports.SuiviAlerte(
+                "ESCALADEE", null, null, "MED-004", "Dr Leila Jaziri"));
+        var acquittee = new ClientTableauDeBordGraphql(builder(), url("/graphql-acquittee")).escalader("ALR-000001", "MED-004");
+        assertThat(acquittee.statut()).isEqualTo("ACQUITTEE");
+        assertThat(acquittee.acquitteePar()).isEqualTo("medecin");
+        assertThat(acquittee.acquitteeLe()).isEqualTo(OffsetDateTime.parse("2026-11-22T17:22:00+01:00"));
+        assertThat(acquittee.medecinId()).isNull();
     }
 
     @Test

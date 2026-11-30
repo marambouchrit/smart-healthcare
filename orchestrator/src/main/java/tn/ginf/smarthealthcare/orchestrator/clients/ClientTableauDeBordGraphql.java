@@ -14,9 +14,12 @@ import tn.ginf.smarthealthcare.orchestrator.workflow.Ports;
 import tn.ginf.smarthealthcare.orchestrator.workflow.Ports.AlerteRecue;
 import tn.ginf.smarthealthcare.orchestrator.workflow.Ports.RendezVousUrgence;
 
-/** Étape 4 : mutations du contrat contracts/graphql/dashboard.graphqls, envoyées en HTTP POST avec variables. */
+/**
+ * Étape 4 : mutations du contrat contracts/graphql/dashboard.graphqls, envoyées en HTTP POST avec variables.
+ * P6.3 (D57) : escaladerAlerte à l'échéance du délai d'acquittement.
+ */
 @Component
-public class ClientTableauDeBordGraphql implements Ports.TableauDeBord {
+public class ClientTableauDeBordGraphql implements Ports.TableauDeBord, Ports.SuiviAlertes {
 
     private static final String ENREGISTRER_ALERTE =
             "mutation($a: AlerteInput!) { enregistrerAlerte(alerte: $a) { id } }";
@@ -26,6 +29,9 @@ public class ClientTableauDeBordGraphql implements Ports.TableauDeBord {
             "mutation($p: ID!, $c: [ConstanteInput!]!) { enregistrerConstantes(identifiantPatient: $p, constantes: $c) { type } }";
     private static final String CREER_FICHE =
             "mutation($f: FicheUrgenceInput!) { creerFicheUrgence(fiche: $f) { id } }";
+    private static final String ESCALADER_ALERTE =
+            "mutation($a: ID!, $m: ID!) { escaladerAlerte(identifiantAlerte: $a, identifiantMedecin: $m) "
+                    + "{ statut acquitteeLe acquitteePar escaladeeVers { id nom prenom } } }";
 
     private final RestClient http;
 
@@ -90,6 +96,20 @@ public class ClientTableauDeBordGraphql implements Ports.TableauDeBord {
             return m;
         }).toList();
         executer(ENREGISTRER_CONSTANTES, Map.of("p", patientId, "c", entrees));
+    }
+
+    /** P6.3 : n'escalade que si l'alerte est encore A_ACQUITTER ; renvoie le suivi lu dans la réponse. */
+    @Override
+    @SuppressWarnings("unchecked")
+    public Ports.SuiviAlerte escalader(String alerteId, String medecinId) {
+        Map<String, Object> data = executer(ESCALADER_ALERTE, Map.of("a", alerteId, "m", medecinId));
+        Map<String, Object> a = (Map<String, Object>) data.get("escaladerAlerte");
+        Map<String, Object> vers = (Map<String, Object>) a.get("escaladeeVers");
+        String acquitteeLe = (String) a.get("acquitteeLe");
+        return new Ports.SuiviAlerte((String) a.get("statut"), (String) a.get("acquitteePar"),
+                acquitteeLe == null ? null : OffsetDateTime.parse(acquitteeLe),
+                vers == null ? null : (String) vers.get("id"),
+                vers == null ? null : "Dr " + vers.get("prenom") + " " + vers.get("nom"));
     }
 
     private static String iso(OffsetDateTime d) {

@@ -57,6 +57,17 @@ orchestrateur:
     exchange: smart-healthcare.prises-en-charge
     delai-confirmation: ${ORCHESTRATEUR_DELAI_REPONSE:PT5S}
 
+  # Escalade des alertes non acquittées (P6.3, D57) : durées ISO 8601
+  escalade:
+    # délai laissé au médecin pour acquitter l'alerte (client web) avant l'escalade
+    delai: ${ORCHESTRATEUR_DELAI_ACQUITTEMENT:PT5M}
+    # urgentiste de garde prévenu (contracts/seed/medecins.json)
+    medecin: ${ORCHESTRATEUR_MEDECIN_ESCALADE:MED-004}
+    # période de la tâche qui traite les échéances dépassées
+    verification: ${ORCHESTRATEUR_VERIFICATION_ESCALADES:PT5S}
+    # panne pendant l'escalade (GraphQL, courtier) : nouvel essai après ce délai
+    report: ${ORCHESTRATEUR_REPORT_ESCALADE:PT30S}
+
 logging:
   level:
     tn.ginf.smarthealthcare.orchestrator: INFO
