@@ -117,5 +117,7 @@ Conventions :
 | `cd web-client && npm start` | Copie le référentiel du seed puis lance le client sur http://localhost:4200 ; `proxy.conf.mjs` relaie `/auth`, `/api`, `/graphql`, `/ws`, `/events` vers la gateway (port `GATEWAY_PORT` du `.env`, sinon 8080) | Oui |
 | `cd web-client && npm run build` | Build de production du client dans `web-client/dist/web-client` | Oui |
 | `http://localhost:8090/` | Client web servi par la gateway (stack Docker, D51) ; `npm start` (4200) reste le mode développement | Oui |
+| `docs/DEMO.md` | Scénario de démonstration pas à pas (profils, alertes, workflow, SOAP, REST, GraphQL, trace, panne) | Oui |
+| `docs/RAPPORT.md` | Rapport final (figures dans `docs/schemas/svg/`) ; fichier local **non versionné** (`.git/info/exclude`) | Oui |
 
 Ajouter ici chaque nouvelle commande (build, tests) au moment où elle est créée.

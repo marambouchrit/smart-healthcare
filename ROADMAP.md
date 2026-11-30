@@ -121,8 +121,8 @@ Objectif : le workflow complet fonctionne en version minimale avant d'enrichir q
 - [x] P5.4 Tests unitaires par service + test d'intégration du scénario d'alerte complet
 - [x] P5.5 Documentation technique : WSDL, OpenAPI, SDL, `.proto` à jour dans `contracts/`
 - [x] P5.6 Schémas : architecture microservices, BPMN du workflow, déploiement Docker
-- [ ] P5.7 Scénario de démonstration écrit pas à pas
-- [ ] P5.8 Rapport final
+- [x] P5.7 Scénario de démonstration écrit pas à pas
+- [x] P5.8 Rapport final
 
 **Vérification phase 5** : tous les tests passent ; le scénario de démo se déroule sans intervention manuelle sur le code ; la documentation correspond au code livré.
 

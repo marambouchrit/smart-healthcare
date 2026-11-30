@@ -57,6 +57,21 @@ class RoutesTest extends ServicesSimulesTest {
     }
 
     @Test
+    void routeGraphiqlConserveLEnTeteHost() {
+        // GraphiQL construit sa redirection depuis Host : il doit recevoir celui du client (P5.7)
+        SERVICES.get("graphql").createContext("/graphiql/hote", echange -> {
+            byte[] octets = echange.getRequestHeaders().getFirst("Host").getBytes(StandardCharsets.UTF_8);
+            echange.sendResponseHeaders(200, octets.length);
+            echange.getResponseBody().write(octets);
+            echange.close();
+        });
+        client.get().uri("/graphiql/hote").header("Host", "passerelle.exemple:8080")
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody(String.class).isEqualTo("passerelle.exemple:8080");
+    }
+
+    @Test
     void cheminInconnuRenvoie404() {
         String bearer = "Bearer " + jeton();
         client.get().uri("/inconnu").header(HttpHeaders.AUTHORIZATION, bearer)
