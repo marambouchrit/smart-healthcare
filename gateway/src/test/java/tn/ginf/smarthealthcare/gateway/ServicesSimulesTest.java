@@ -28,6 +28,7 @@ abstract class ServicesSimulesTest {
             "rest", demarrer("rest"),
             "graphql", demarrer("graphql"),
             "orchestrateur", demarrer("orchestrateur"),
+            "notifications", demarrer("notifications"),
             "web", demarrer("web"));
 
     @DynamicPropertySource
@@ -36,6 +37,7 @@ abstract class ServicesSimulesTest {
         registre.add("GATEWAY_REST_URL", () -> url("rest"));
         registre.add("GATEWAY_GRAPHQL_URL", () -> url("graphql"));
         registre.add("GATEWAY_ORCHESTRATOR_URL", () -> url("orchestrateur"));
+        registre.add("GATEWAY_NOTIFICATIONS_URL", () -> url("notifications"));
         registre.add("GATEWAY_WEB_URL", () -> url("web"));
     }
 

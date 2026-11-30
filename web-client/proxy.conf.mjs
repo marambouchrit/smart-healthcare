@@ -24,4 +24,5 @@ export default {
   '/graphql': route,
   '/ws': route,
   '/events': route,
+  '/notifications': route,
 };

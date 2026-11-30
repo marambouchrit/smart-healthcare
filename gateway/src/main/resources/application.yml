@@ -39,6 +39,11 @@ spring:
                 # GraphiQL redirige /graphiql vers /graphiql?path=/graphql en construisant l'URL depuis l'en-tête Host :
                 # sans ce filtre, le navigateur était renvoyé vers le nom interne graphql-dashboard:8083 (constaté en P5.7)
                 - PreserveHostHeader
+            # Service Notifications (P6.1, D56) : lecture des notifications envoyées
+            - id: notifications
+              uri: ${GATEWAY_NOTIFICATIONS_URL:http://localhost:8085}
+              predicates:
+                - Path=/notifications
             # Orchestrateur (+ flux SSE des alertes, P3.5)
             - id: orchestrator
               uri: ${GATEWAY_ORCHESTRATOR_URL:http://localhost:8084}

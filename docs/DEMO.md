@@ -16,6 +16,7 @@ Ce que la démonstration montre, dans l'ordre du sujet :
 | 7 | Vue administrateur : droits, historique, feuille de soins | Service 1 SOAP |
 | 8 | Espace patient : créneaux, rendez-vous, ordonnances, profil | Service 2 REST (CRUD) |
 | 9 | Trace de chaque workflow, panne d'un service | Robustesse de l'orchestrateur |
+| 9.3 | Notifications asynchrones (RabbitMQ), service arrêté puis relancé | Bonus P6.1 (N.B. du sujet : services supplémentaires) |
 | 10 | WSDL, OpenAPI, SDL, `.proto` | Documentation technique |
 
 Les commandes sont écrites pour **Git Bash** (Windows) ou un shell Unix, depuis la racine du dépôt.
@@ -57,12 +58,14 @@ docker compose up -d
 docker compose ps
 ```
 
-**Attendu** : 8 conteneurs `Up` (`postgres` en `healthy`, `soap-dossier`, `rest-portail`, `graphql-dashboard`,
-`grpc-telemetrie`, `orchestrator`, `web-client`, `gateway`). Attendre environ 30 s que les services Spring démarrent.
+**Attendu** : 10 conteneurs `Up` (`postgres` et `rabbitmq` en `healthy`, `soap-dossier`, `rest-portail`,
+`graphql-dashboard`, `grpc-telemetrie`, `orchestrator`, `notifications`, `web-client`, `gateway`). Attendre environ
+30 s que les services Spring démarrent.
 
 Points à commenter :
-- seuls deux ports sont publiés : la gateway (8090 ici) et PostgreSQL (5433, pour l'inspection) ; les services
-  8081–8084 et 50051 ne sont joignables que sur le réseau Docker (`docs/schemas/deploiement.md`) ;
+- seuls trois ports sont publiés : la gateway (8090 ici), et deux outils d'administration, PostgreSQL (5433) et la
+  console RabbitMQ (15672) ; les services 8081–8085 et 50051 ne sont joignables que sur le réseau Docker
+  (`docs/schemas/deploiement.md`) ;
 - un seul conteneur PostgreSQL, **une base par service** (D8).
 
 Contrôle rapide :
@@ -305,6 +308,37 @@ indique l'état `ECHEC` et la cause : `DROITS_CNAM (SOAP) après 3 essais : SOAP
 (…)`. Les autres services continuent de répondre ; après `start`, les alertes suivantes sont de nouveau prises en
 charge. (Délais : 2 s à la connexion, 5 s pour la réponse ; 3 essais espacés de 0,5 s puis 1 s, D54.)
 
+### 9.3 Notifications asynchrones (bonus P6.1)
+
+À la fin de chaque workflow, l'orchestrateur **publie un message** dans RabbitMQ et continue sans attendre. Le service
+Notifications le lit et prévient le **médecin traitant** (e-mail) et, si l'alerte est CRITIQUE ou si une ambulance
+part, le **contact familial** (SMS). L'envoi est simulé : il est écrit dans le journal et en base.
+
+1. Onglet A (médecin), fiche d'un patient alerté à l'étape 3 : section **« Notifications envoyées »**, avec le nom,
+   le canal, l'adresse et le texte de chaque notification.
+2. Console RabbitMQ : http://localhost:15672 (`smart_healthcare` / `smart_healthcare_dev`), onglet **Queues** :
+   file `notifications.prises-en-charge`, 1 consommateur.
+3. Preuve de l'asynchrone : le destinataire est arrêté, le message attend dans la file.
+
+```bash
+docker compose stop notifications
+docker compose run --rm -e SCENARIO= iot-simulator   python -m capteur.simulateur --patient TN-0056789 --mesures 2 --critique-a 1
+docker compose exec -T rabbitmq rabbitmqctl -q list_queues name messages consumers
+docker compose start notifications
+docker compose logs -f notifications          # Ctrl+C après les lignes [SIMULATION]
+curl -s -H "Authorization: Bearer $JETON" "$G/notifications?patientId=TN-0056789"
+```
+
+**Attendu** :
+- pendant l'arrêt, la prise en charge se fait normalement (rendez-vous ou ambulance, fiche, SSE) ;
+- `list_queues` affiche `notifications.prises-en-charge 1 0` (1 message, 0 consommateur) ;
+- après `start`, le message est traité : deux lignes
+  `[SIMULATION] EMAIL → Dr Karim Gharbi …` et `[SIMULATION] SMS → Nadia Ayari …`, la file revient à `0 1` ;
+- `GET /notifications` renvoie les deux notifications (`NOT-…`).
+
+Variante : `docker compose stop rabbitmq`. Les alertes sont toujours prises en charge ; dans la trace, seule l'étape
+`NOTIFICATION` est en `ECHEC` (3 essais). Redémarrer avec `docker compose start rabbitmq`.
+
 ---
 
 ## 10. Documentation technique, servie par la gateway
@@ -317,6 +351,7 @@ Accessibles sans jeton (outils de consultation, D44) :
 | OpenAPI (REST) | `$G/swagger-ui.html` (bouton « Authorize » : coller le jeton) | `contracts/rest/portail-openapi.yaml` |
 | SDL (GraphQL) | `$G/graphiql` (ajouter l'en-tête `{"Authorization": "Bearer <jeton>"}` pour exécuter) | `contracts/graphql/dashboard.graphqls` |
 | `.proto` (gRPC) | non exposé au navigateur (D6) | `contracts/grpc/telemetrie.proto` |
+| AsyncAPI (messages RabbitMQ, P6.1) | à ouvrir dans https://studio.asyncapi.com | `contracts/notifications/asyncapi.yaml` |
 
 Index de tous les contrats : `contracts/README.md`. Contrôle de tous les contrats en une commande :
 `PYTHON=.venv-contrats/Scripts/python bash scripts/check-contrats.sh`.

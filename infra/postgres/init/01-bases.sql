@@ -23,3 +23,8 @@ REVOKE CONNECT ON DATABASE rest_portail FROM PUBLIC;
 REVOKE CONNECT ON DATABASE graphql_dashboard FROM PUBLIC;
 REVOKE CONNECT ON DATABASE grpc_telemetrie FROM PUBLIC;
 REVOKE CONNECT ON DATABASE orchestrator FROM PUBLIC;
+
+-- Notifications envoyées (P6.1, D56)
+CREATE USER notifications WITH PASSWORD 'notifications_dev';
+CREATE DATABASE notifications OWNER notifications;
+REVOKE CONNECT ON DATABASE notifications FROM PUBLIC;

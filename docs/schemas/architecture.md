@@ -18,6 +18,8 @@ flowchart LR
         REST["Portail & RDV<br/>REST / Spring MVC :8082"]
         GQL["Tableau de bord<br/>GraphQL :8083"]
         ORCH["Orchestrateur<br/>workflow + SSE :8084"]
+        MQ[["RabbitMQ :5672<br/>exchange prises-en-charge"]]
+        NOTIF["Notifications<br/>AMQP + REST :8085"]
         GRPC["Télémétrie<br/>gRPC / Python :50051"]
         subgraph PG["PostgreSQL :5432 (1 conteneur, 1 base par service)"]
             DB1[("soap_dossier")]
@@ -25,6 +27,7 @@ flowchart LR
             DB3[("graphql_dashboard")]
             DB4[("grpc_telemetrie")]
             DB5[("orchestrator")]
+            DB6[("notifications")]
         end
     end
 
@@ -35,18 +38,22 @@ flowchart LR
     GW -- "/api/**" --> REST
     GW -- "/graphql" --> GQL
     GW -- "/events, /orchestrator/**" --> ORCH
+    GW -- "/notifications" --> NOTIF
 
     CAPT -- "gRPC EnvoyerMesures<br/>(flux client)" --> GRPC
     GRPC -- "gRPC SuivreAlertes, SuivreMesures<br/>(flux serveur)" --> ORCH
     ORCH -- "SOAP verifierDroitsCNAM" --> SOAP
     ORCH -- "REST /api/urgences, /api/ambulances" --> REST
     ORCH -- "GraphQL mutations" --> GQL
+    ORCH -. "AMQP publie<br/>PriseEnChargeTerminee" .-> MQ
+    MQ -. "file notifications<br/>.prises-en-charge" .-> NOTIF
 
     SOAP --- DB1
     REST --- DB2
     GQL --- DB3
     GRPC --- DB4
     ORCH --- DB5
+    NOTIF --- DB6
 ```
 
 | Composant | Techno | Rôle | Contrat |
@@ -59,6 +66,9 @@ flowchart LR
 | Télémétrie | Python + grpcio | Reçoit les mesures, détecte et diffuse les alertes | `.proto` |
 | Orchestrateur | Spring Boot | Workflow de prise en charge, relais des constantes, flux SSE, trace | SSE, OpenAPI de la trace |
 | Capteurs IoT | Python | Scénarios de mesures (normal, alertes, afflux) | `.proto` |
+| RabbitMQ (P6.1) | Courtier AMQP 0.9.1 | Transporte les messages de fin de workflow, même si le destinataire est arrêté | AsyncAPI |
+| Notifications (P6.1) | Spring Boot + Spring AMQP + JDBC | Prévient (simulé) le médecin traitant et la famille ; lecture `GET /notifications` | AsyncAPI + OpenAPI |
 
 Règle d'architecture : aucun service ne lit la base d'un autre ni ne l'appelle ; seul l'orchestrateur relie
-SOAP, REST, GraphQL et gRPC.
+SOAP, REST, GraphQL et gRPC. La flèche en pointillés est **asynchrone** (P6.1) : l'orchestrateur dépose un message
+dans RabbitMQ et continue, le service Notifications le lit quand il est disponible.

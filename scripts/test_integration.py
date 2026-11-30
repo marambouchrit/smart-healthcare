@@ -9,7 +9,8 @@ Pour chaque patient testé :
      - GraphQL : l'alerte et la fiche d'urgence (action, statut à régulariser) dans le dossier du patient ;
      - REST    : le rendez-vous d'urgence (TERMINE) ;
      - SOAP    : les droits CNAM cohérents avec « à régulariser » ;
-     - trace   : l'instance de workflow et ses étapes (GET /orchestrator/workflows, D54).
+     - trace   : l'instance de workflow et ses étapes (GET /orchestrator/workflows, D54) ;
+     - notifications : message RabbitMQ traité, médecin et famille prévenus (GET /notifications, P6.1).
 
 Patients par défaut (contracts/seed) : TN-0034567 (couvert) et TN-0089012 (non affilié, P5.1).
 Selon les créneaux d'urgence restants du jour, le résultat est un rendez-vous (TERMINE) ou une ambulance (P5.2) :
@@ -33,9 +34,11 @@ from pathlib import Path
 
 RACINE = Path(__file__).resolve().parent.parent
 NS = "http://hopital.tn/dossier"
-ETAPES_RDV = ["ALERTE_RECUE", "DROITS_CNAM", "CRENEAU_URGENCE", "ALERTE_TABLEAU_DE_BORD", "COUVERTURE", "FICHE_URGENCE"]
+# NOTIFICATION : message publié sur RabbitMQ en fin de workflow (P6.1, D56)
+ETAPES_RDV = ["ALERTE_RECUE", "DROITS_CNAM", "CRENEAU_URGENCE", "ALERTE_TABLEAU_DE_BORD", "COUVERTURE", "FICHE_URGENCE",
+              "NOTIFICATION"]
 ETAPES_AMBULANCE = ["ALERTE_RECUE", "DROITS_CNAM", "CRENEAU_URGENCE", "AMBULANCE", "ALERTE_TABLEAU_DE_BORD",
-                    "COUVERTURE", "FICHE_URGENCE"]
+                    "COUVERTURE", "FICHE_URGENCE", "NOTIFICATION"]
 
 echecs = []
 
@@ -216,6 +219,20 @@ def scenario(gw, patient):
         verifier(noms == (ETAPES_RDV if etat == "TERMINE" else ETAPES_AMBULANCE), "trace : étapes dans l'ordre", " → ".join(noms))
         verifier(all(e["statut"] in ("OK", "REFUS") for e in detail["etapes"]), "trace : aucune étape en échec",
                  ", ".join(f"{e['nom']}×{e['tentatives']} {e['statut']}" for e in detail["etapes"]))
+
+    # Notifications asynchrones (P6.1, D56) : le message traverse RabbitMQ, le service Notifications prévient
+    # le médecin traitant (e-mail) et, l'alerte étant CRITIQUE, le contact familial (SMS). Lecture via la gateway.
+    notifs = []
+    for _ in range(20):
+        statut, notifs = gw.json("GET", f"/notifications?alerteId={alerte['id']}")
+        if statut == 200 and len(notifs or []) >= 2:
+            break
+        time.sleep(0.5)
+    types = sorted((n["destinataire"]["type"], n["canal"]) for n in (notifs or []))
+    verifier(types == [("FAMILLE", "SMS"), ("MEDECIN", "EMAIL")], "notifications : médecin (e-mail) et famille (SMS)",
+             "; ".join(f"{n['id']} {n['canal']} → {n['destinataire']['nom']}" for n in (notifs or [])))
+    verifier(all(n["patientId"] == patient and n["etatPriseEnCharge"] == etat for n in (notifs or [])),
+             "notifications : patient et état identiques au workflow")
 
 
 def main():

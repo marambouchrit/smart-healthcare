@@ -8,7 +8,7 @@ C'est la seule source de données du projet : chaque service charge ici la parti
 
 | Fichier | Contenu | Utilisé par |
 |---|---|---|
-| `patients.json` | 8 patients : identité, coordonnées, service, pathologie, niveau de risque, médecin traitant | REST (profil), GraphQL (vue consolidée), gRPC / capteurs (identifiants), SOAP (dossier) |
+| `patients.json` | 8 patients : identité, coordonnées, service, pathologie, niveau de risque, médecin traitant, contact familial `contactUrgence` (nom, prénom, lien CONJOINT / ENFANT / PARENT / FRERE_SOEUR / AUTRE, téléphone ; P6.1, D56) | REST (profil), GraphQL (vue consolidée), gRPC / capteurs (identifiants), SOAP (dossier), Notifications (médecin traitant et famille) |
 | `medecins.json` | 4 médecins, un par service | REST (créneaux), GraphQL |
 | `services-hospitaliers.json` | 4 services hospitaliers | GraphQL (filtres), REST |
 | `couvertures-cnam.json` | Vignettes CNAM, filière, période de validité, taux de remboursement | SOAP |

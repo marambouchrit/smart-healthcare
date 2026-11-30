@@ -5,6 +5,7 @@ import { RouterLink } from '@angular/router';
 import { debounceTime, filter } from 'rxjs';
 
 import { AlertesDirectService } from '../../core/api/alertes-direct';
+import { Notification, NotificationsService } from '../../core/api/notifications';
 
 import { DossierPatient, HistoriqueSoins, TableauDeBordService } from '../../core/api/tableau-de-bord';
 import { dateHeure, dateLongue, jourTunis, messageErreur } from '../../core/format';
@@ -14,6 +15,7 @@ import { COUVERTURE, MESURE, NIVEAU, RISQUE, valeurMesure } from './libelles';
  * Fiche patient consolidée (P4.4) : une requête GraphQL `patient(id)` (profil, couverture, constantes,
  * alertes, traitements, fiches d'urgence) et l'agrégat `historiqueSoins(depuis, jusqua)` à la demande.
  * P4.5 : un événement SSE (alerte ou prise en charge) concernant ce patient relit la fiche sans recharger la page.
+ * P6.1 : notifications envoyées au médecin traitant et à la famille (service Notifications, GET /notifications).
  */
 @Component({
   selector: 'app-fiche-patient',
@@ -22,6 +24,7 @@ import { COUVERTURE, MESURE, NIVEAU, RISQUE, valeurMesure } from './libelles';
 })
 export class FichePatient {
   private readonly api = inject(TableauDeBordService);
+  private readonly apiNotifications = inject(NotificationsService);
 
   /** Paramètre de route `:id` (withComponentInputBinding). */
   readonly id = input.required<string>();
@@ -41,11 +44,23 @@ export class FichePatient {
   protected jusqua = jourTunis(0);
   protected readonly historique = signal<HistoriqueSoins | null>(null);
 
+  /** null tant que la lecture n'a pas abouti ; une panne du service Notifications n'empêche pas d'afficher la fiche. */
+  protected readonly notifications = signal<Notification[] | null>(null);
+  protected readonly erreurNotifications = signal<string | null>(null);
+  protected readonly LIEN: Record<string, string> = {
+    CONJOINT: 'conjoint(e)',
+    ENFANT: 'enfant',
+    PARENT: 'parent',
+    FRERE_SOEUR: 'frère / sœur',
+    AUTRE: 'proche',
+  };
+
   constructor() {
     effect(() => {
       const id = this.id();
       this.dossier.set(undefined);
       this.historique.set(null);
+      this.notifications.set(null);
       this.charger(id);
       this.calculerHistorique();
     });
@@ -83,6 +98,13 @@ export class FichePatient {
         this.dossier.set(d);
       },
       error: (e) => this.erreur.set(texte(e)),
+    });
+    this.apiNotifications.duPatient(id).subscribe({
+      next: (n) => {
+        this.erreurNotifications.set(null);
+        this.notifications.set(n);
+      },
+      error: (e) => this.erreurNotifications.set('Notifications indisponibles : ' + messageErreur(e)),
     });
   }
 }

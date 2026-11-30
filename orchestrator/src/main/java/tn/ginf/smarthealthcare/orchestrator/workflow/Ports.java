@@ -73,6 +73,20 @@ public final class Ports {
         void enregistrerConstantes(String patientId, java.util.List<ConstanteMesuree> constantes);
     }
 
+    /**
+     * Fin d'un workflow annoncée aux autres applications par message (P6.1, D56) : contrat
+     * contracts/notifications/asyncapi.yaml, message PriseEnChargeTerminee. erreur : cause d'un ECHEC, null sinon.
+     */
+    public record PriseEnChargeTerminee(AlerteRecue alerte, PriseEnCharge resultat, String erreur) {}
+
+    /**
+     * Publication asynchrone sur RabbitMQ (P6.1, D56) : l'orchestrateur attend la confirmation du courtier, jamais le
+     * destinataire. Une panne lève {@link ServiceIndisponibleException} ; elle ne change pas l'état du workflow.
+     */
+    public interface Notifications {
+        void publier(PriseEnChargeTerminee message);
+    }
+
     /** Une étape tracée (contrat contracts/orchestrateur/workflows-openapi.yaml, schéma Etape). */
     public record EtapeTrace(int ordre, String nom, String service, OffsetDateTime debut, long dureeMs, int tentatives,
                              String statut, String detail) {}

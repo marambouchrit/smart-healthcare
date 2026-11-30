@@ -1,0 +1,41 @@
+server:
+  port: 8085
+
+spring:
+  application:
+    name: notifications
+  mvc:
+    # Erreurs de GET /notifications au format Problem Details, comme les autres services
+    problemdetails:
+      enabled: true
+  # Base PostgreSQL du service (D8, D56) : conteneur « postgres » de docker-compose.yml, port hôte 5433
+  datasource:
+    url: ${NOTIFICATIONS_DB_URL:jdbc:postgresql://localhost:5433/notifications}
+    username: ${NOTIFICATIONS_DB_USER:notifications}
+    password: ${NOTIFICATIONS_DB_PASSWORD:notifications_dev}
+  # Courtier RabbitMQ (D56) : conteneur « rabbitmq » ; en local, docker compose publie seulement la console (15672)
+  rabbitmq:
+    host: ${NOTIFICATIONS_RABBITMQ_HOTE:localhost}
+    port: ${NOTIFICATIONS_RABBITMQ_PORT:5672}
+    username: ${NOTIFICATIONS_RABBITMQ_UTILISATEUR:smart_healthcare}
+    password: ${NOTIFICATIONS_RABBITMQ_MOT_DE_PASSE:smart_healthcare_dev}
+    listener:
+      simple:
+        # Acquittement manuel : le message n'est retiré de la file qu'après l'enregistrement (contrat AsyncAPI)
+        acknowledge-mode: manual
+        # Un message à la fois : l'ordre d'arrivée est conservé et un échec ne bloque pas d'autres messages déjà reçus
+        prefetch: 1
+
+notifications:
+  fuseau: Africa/Tunis
+  # Contrat contracts/notifications/asyncapi.yaml
+  exchange: smart-healthcare.prises-en-charge
+  file: notifications.prises-en-charge
+  exchange-rejets: smart-healthcare.prises-en-charge.dlx
+  file-rejets: notifications.prises-en-charge.rejetes
+  # Attente avant de remettre un message en file quand la base est indisponible (évite une boucle rapide)
+  attente-avant-nouvel-essai: PT2S
+
+logging:
+  level:
+    tn.ginf.smarthealthcare.notifications: INFO

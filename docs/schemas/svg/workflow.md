@@ -17,3 +17,4 @@ Le diagramme de séquence ci-dessous montre le même scénario, message par mess
 | ALERTE_TABLEAU_DE_BORD | GraphQL | `enregistrerAlerte` | oui (idempotent) |
 | COUVERTURE | GraphQL | `mettreAJourCouverture` | oui (idempotent) |
 | FICHE_URGENCE | GraphQL | `creerFicheUrgence` | seulement si la requête n'est pas partie |
+| NOTIFICATION (P6.1) | AMQP | publication confirmée sur RabbitMQ | oui (le consommateur est idempotent) ; un échec ne change pas l'état |

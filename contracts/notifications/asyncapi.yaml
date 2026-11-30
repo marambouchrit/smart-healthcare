@@ -1,0 +1,210 @@
+asyncapi: 3.0.0
+info:
+  title: Smart Healthcare — Notifications des prises en charge
+  version: 1.0.0
+  description: |
+    Messages asynchrones de la plateforme Smart Healthcare (P6.1, D56).
+
+    À la fin de chaque workflow de prise en charge d'une alerte (TERMINE, AMBULANCE ou ECHEC), l'**orchestrateur**
+    publie un message `PriseEnChargeTerminee` sur l'exchange `smart-healthcare.prises-en-charge` (RabbitMQ). Il
+    n'attend que la confirmation du courtier, jamais le destinataire : le message reste dans la file tant que le
+    **service Notifications** ne l'a pas traité, même si celui-ci est arrêté.
+
+    Le service Notifications consomme la file `notifications.prises-en-charge`, choisit les destinataires
+    (médecin traitant par e-mail ; contact familial du seed par SMS si l'alerte est CRITIQUE ou si une ambulance
+    est envoyée) et enregistre chaque envoi simulé (`contracts/notifications/notifications-openapi.yaml`).
+
+    Garanties :
+    - message **persistant** (deliveryMode 2), exchange et file **durables** ;
+    - publication confirmée par le courtier (publisher confirms) ;
+    - acquittement **manuel** après enregistrement : un message non acquitté est redistribué ;
+    - traitement **idempotent** : un message reçu deux fois (même `alerteId`) ne crée pas de seconde notification ;
+    - message illisible ou non conforme → rejeté sans redistribution vers la file de lettres mortes
+      `notifications.prises-en-charge.rejetes`.
+  contact:
+    name: Projet Smart Healthcare (SOC, ING GINF 3)
+
+defaultContentType: application/json
+
+servers:
+  rabbitmq:
+    host: rabbitmq:5672
+    protocol: amqp
+    protocolVersion: 0.9.1
+    description: |
+      Courtier RabbitMQ du réseau Docker (non publié sur l'hôte). Console d'administration sur l'hôte :
+      http://localhost:15672 (développement).
+
+channels:
+  priseEnChargeTerminee:
+    address: prise-en-charge.{etat}
+    title: Fin d'un workflow de prise en charge
+    description: |
+      Clé de routage de l'exchange topic `smart-healthcare.prises-en-charge`. `{etat}` est l'état final du workflow
+      en minuscules : `prise-en-charge.termine`, `prise-en-charge.ambulance`, `prise-en-charge.echec`.
+    parameters:
+      etat:
+        enum: [termine, ambulance, echec]
+        description: État final du workflow (contracts/orchestrateur/workflows-openapi.yaml), en minuscules.
+    messages:
+      priseEnChargeTerminee:
+        $ref: '#/components/messages/PriseEnChargeTerminee'
+    bindings:
+      amqp:
+        is: routingKey
+        exchange:
+          name: smart-healthcare.prises-en-charge
+          type: topic
+          durable: true
+          autoDelete: false
+          vhost: /
+        bindingVersion: 0.3.0
+
+  fileNotifications:
+    address: notifications.prises-en-charge
+    title: File du service Notifications
+    description: |
+      File durable liée à l'exchange `smart-healthcare.prises-en-charge` avec la clé `prise-en-charge.#` (tous les
+      états). Lettres mortes : exchange `smart-healthcare.prises-en-charge.dlx` → file
+      `notifications.prises-en-charge.rejetes`.
+    messages:
+      priseEnChargeTerminee:
+        $ref: '#/components/messages/PriseEnChargeTerminee'
+    bindings:
+      amqp:
+        is: queue
+        queue:
+          name: notifications.prises-en-charge
+          durable: true
+          exclusive: false
+          autoDelete: false
+          vhost: /
+        bindingVersion: 0.3.0
+
+operations:
+  publierPriseEnCharge:
+    action: send
+    title: L'orchestrateur publie la fin d'un workflow
+    summary: Un message par workflow terminé (TERMINE, AMBULANCE, ECHEC), après la trace et avant le flux SSE.
+    channel:
+      $ref: '#/channels/priseEnChargeTerminee'
+    messages:
+      - $ref: '#/channels/priseEnChargeTerminee/messages/priseEnChargeTerminee'
+    bindings:
+      amqp:
+        deliveryMode: 2
+        mandatory: true
+        timestamp: true
+        bindingVersion: 0.3.0
+
+  recevoirPriseEnCharge:
+    action: receive
+    title: Le service Notifications prévient le médecin et la famille
+    summary: Acquittement manuel après l'enregistrement des notifications.
+    channel:
+      $ref: '#/channels/fileNotifications'
+    messages:
+      - $ref: '#/channels/fileNotifications/messages/priseEnChargeTerminee'
+    bindings:
+      amqp:
+        ack: true
+        bindingVersion: 0.3.0
+
+components:
+  messages:
+    PriseEnChargeTerminee:
+      name: PriseEnChargeTerminee
+      title: Prise en charge terminée
+      contentType: application/json
+      correlationId:
+        description: Identifiant de l'alerte, aussi clé d'idempotence côté consommateur.
+        location: $message.payload#/alerteId
+      payload:
+        $ref: '#/components/schemas/PriseEnChargeTerminee'
+      bindings:
+        amqp:
+          contentEncoding: utf-8
+          messageType: prise-en-charge-terminee
+          bindingVersion: 0.3.0
+      examples:
+        - name: rendezVous
+          summary: Rendez-vous d'urgence réservé (TERMINE)
+          payload:
+            alerteId: ALR-000001
+            patientId: TN-0012345
+            niveau: CRITIQUE
+            type: FREQUENCE_CARDIAQUE
+            message: Fréquence cardiaque 165 bpm > 140 bpm
+            horodatageAlerte: '2026-11-30T16:32:00+01:00'
+            etat: TERMINE
+            aRegulariser: false
+            rendezVousId: RDV-000001
+            debutRendezVous: '2026-11-30T17:00:00+01:00'
+            interventionId: null
+            arriveeEstimee: null
+            ficheId: FIC-000001
+            erreur: null
+            horodatage: '2026-11-30T16:32:01+01:00'
+        - name: ambulanceARegulariser
+          summary: Aucun créneau libre, ambulance envoyée, patient non affilié (AMBULANCE)
+          payload:
+            alerteId: ALR-000002
+            patientId: TN-0089012
+            niveau: CRITIQUE
+            type: FREQUENCE_CARDIAQUE
+            message: Fréquence cardiaque 165 bpm > 140 bpm
+            horodatageAlerte: '2026-11-30T21:10:00+01:00'
+            etat: AMBULANCE
+            aRegulariser: true
+            rendezVousId: null
+            debutRendezVous: null
+            interventionId: AMB-000001
+            arriveeEstimee: '2026-11-30T21:30:00+01:00'
+            ficheId: FIC-000002
+            erreur: null
+            horodatage: '2026-11-30T21:10:01+01:00'
+        - name: echec
+          summary: Service SOAP indisponible (ECHEC)
+          payload:
+            alerteId: ALR-000003
+            patientId: TN-0045678
+            niveau: URGENT
+            type: SPO2
+            message: SpO2 88 % < 90 %
+            horodatageAlerte: '2026-11-30T16:40:00+01:00'
+            etat: ECHEC
+            aRegulariser: false
+            rendezVousId: null
+            debutRendezVous: null
+            interventionId: null
+            arriveeEstimee: null
+            ficheId: null
+            erreur: 'DROITS_CNAM (SOAP) après 3 essais : SOAP indisponible : connexion impossible'
+            horodatage: '2026-11-30T16:40:12+01:00'
+
+  schemas:
+    PriseEnChargeTerminee:
+      type: object
+      additionalProperties: false
+      description: |
+        Mêmes champs que l'événement SSE « prise-en-charge » (contracts/sse/README.md), complétés par l'alerte
+        d'origine et la cause d'un échec. Dates ISO 8601 avec décalage, à la seconde, fuseau Africa/Tunis.
+        Rendez-vous renseigné si etat = TERMINE, ambulance si etat = AMBULANCE, fiche sauf si ECHEC, erreur si ECHEC.
+      required: [alerteId, patientId, niveau, type, message, horodatageAlerte, etat, aRegulariser, rendezVousId,
+                 debutRendezVous, interventionId, arriveeEstimee, ficheId, erreur, horodatage]
+      properties:
+        alerteId: { type: string, pattern: '^ALR-\d{6}$' }
+        patientId: { type: string, pattern: '^TN-\d{7}$' }
+        niveau: { type: string, enum: [URGENT, CRITIQUE], description: Niveau de l'alerte (telemetrie.proto). }
+        type: { type: string, enum: [FREQUENCE_CARDIAQUE, SPO2, CHUTE] }
+        message: { type: string, description: Libellé de l'alerte. }
+        horodatageAlerte: { type: string, format: date-time, description: Instant de la mesure. }
+        etat: { type: string, enum: [TERMINE, AMBULANCE, ECHEC] }
+        aRegulariser: { type: boolean, description: Droits CNAM non ouverts (P5.1). }
+        rendezVousId: { type: [string, 'null'], pattern: '^RDV-\d{6}$' }
+        debutRendezVous: { type: [string, 'null'], format: date-time }
+        interventionId: { type: [string, 'null'], pattern: '^AMB-\d{6}$' }
+        arriveeEstimee: { type: [string, 'null'], format: date-time }
+        ficheId: { type: [string, 'null'], pattern: '^FIC-\d{6}$' }
+        erreur: { type: [string, 'null'], maxLength: 500, description: "Cause de l'échec (trace) ; null sinon." }
+        horodatage: { type: string, format: date-time, description: Fin du workflow. }

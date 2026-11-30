@@ -56,6 +56,8 @@ Si une information n'est dans aucun de ces fichiers, elle n'est pas décidée : 
 | Service GraphQL — Tableau de bord | `services/graphql-dashboard/` | Spring for GraphQL | 8083 |
 | Orchestrateur | `orchestrator/` | Spring Boot 3 | 8084 |
 | Service gRPC — Télémétrie | `services/grpc-telemetrie/` | Python + grpcio | 50051 |
+| Service Notifications (bonus P6.1) | `services/notifications/` | Spring Boot 3 + Spring AMQP (RabbitMQ) | 8085 |
+| Courtier de messages (bonus P6.1) | `docker-compose.yml` | RabbitMQ 4.4 | 5672 (console 15672) |
 | Capteurs IoT virtuels | `iot-simulator/` | Script Python | — |
 | Client web | `web-client/` | Angular | 4200 |
 | Bases de données | `docker-compose.yml` | PostgreSQL, 1 conteneur, 1 base par service | 5432 |
@@ -74,8 +76,9 @@ Conventions :
 | `node scripts/roadmap-status.mjs` | Résumé de l'avancement et tâche suivante | Oui |
 | `node scripts/check-seed.mjs` | Contrôle des données fictives de `contracts/seed/` | Oui |
 | `PYTHON=.venv-contrats/Scripts/python bash scripts/check-contrats.sh` | Contrôle tous les contrats de `contracts/` (seed, XSD, WSDL, .proto, SDL, 2 OpenAPI) ; index : `contracts/README.md` | Oui |
-| `npm install --no-save --prefix .outils bpmn-moddle@10.3.1 @mermaid-js/mermaid-cli@11.17.1` puis `node scripts/check-bpmn.mjs docs/schemas/workflow-prise-en-charge.bpmn` | Outils des schémas (une fois) et contrôle du BPMN ; SVG : `.outils/node_modules/.bin/mmdc -i docs/schemas/<schéma>.md -o docs/schemas/svg/<schéma>.md` (voir `docs/schemas/README.md`) | Oui |
-| `bash scripts/tests-unitaires.sh` | Lance les tests des 8 composants (Maven, unittest, Vitest) et affiche un bilan (Docker démarré, `docker compose up -d postgres`) | Oui |
+| `npm install --no-save --prefix .outils bpmn-moddle@10.3.1 @mermaid-js/mermaid-cli@11.17.1 @asyncapi/parser@3.6.6` (tous ensemble : `--no-save` retire les paquets absents de la commande) puis `node scripts/check-bpmn.mjs docs/schemas/workflow-prise-en-charge.bpmn` | Outils des schémas (une fois) et contrôle du BPMN ; SVG : `.outils/node_modules/.bin/mmdc -i docs/schemas/<schéma>.md -o docs/schemas/svg/<schéma>.md` (voir `docs/schemas/README.md`) | Oui |
+| `node scripts/check-asyncapi.mjs` | Contrôle le contrat AsyncAPI des messages RabbitMQ (parser officiel, bindings AMQP, exemples, messages invalides rejetés) ; inclus dans `check-contrats.sh` | Oui |
+| `bash scripts/tests-unitaires.sh` | Lance les tests des 9 composants (Maven, unittest, Vitest) et affiche un bilan (Docker démarré, `docker compose up -d postgres`) | Oui |
 | `python -X utf8 scripts/test_integration.py` | Test d'intégration du scénario d'alerte complet contre la stack Docker, par la gateway (SSE, gRPC, SOAP, REST, GraphQL, trace) ; `--patients TN-…` pour choisir | Oui |
 | `java scripts/ValidateXsd.java <xsd> <xml>...` | Valide des messages XML contre un XSD (JDK seul) | Oui |
 | `python scripts/check_wsdl.py <wsdl> <xsd>` | Charge le WSDL avec zeep et vérifie chaque opération (prérequis : `pip install zeep==4.3.3`) | Oui |
@@ -97,12 +100,17 @@ Conventions :
 | `cd services/grpc-telemetrie && .venv/Scripts/python -m telemetrie.serveur` | Lance le service gRPC sur le port 50051 | Oui |
 | `cd iot-simulator && python -m venv .venv && .venv/Scripts/pip install -r requirements.txt && .venv/Scripts/python generer.py` | Prépare le simulateur de capteurs | Oui |
 | `cd iot-simulator && .venv/Scripts/python -m capteur.simulateur --patient TN-0012345 --critique-a 5` | Envoie des mesures et injecte une valeur critique (options : `--help`) | Oui |
+| `cd services/notifications && ./mvnw test` | Tests du service Notifications (règle des destinataires, messages du contrat, RabbitMQ + PostgreSQL Testcontainers : Docker requis) | Oui |
+| `cd services/notifications && ./mvnw package -DskipTests && java -jar target/notifications-0.1.0.jar` | Lance le service Notifications (port 8085 ; RabbitMQ sur localhost:5672 requis) | Oui |
+| `http://localhost:15672` | Console RabbitMQ (stack Docker ; `smart_healthcare` / `smart_healthcare_dev`) : files, messages en attente | Oui |
+| `docker compose exec -T rabbitmq rabbitmqctl -q list_queues name messages consumers` | Messages en attente dans les files (preuve de l'asynchrone : arrêter `notifications`, déclencher une alerte) | Oui |
+| `curl -H "Authorization: Bearer <jeton>" "http://localhost:8090/notifications?patientId=TN-0012345"` | Notifications envoyées (simulées) au médecin traitant et à la famille (contrat `contracts/notifications/notifications-openapi.yaml`) | Oui |
 | `cd orchestrator && ./mvnw test` | Tests de l'orchestrateur (workflow, essais, clients sur réseau local, trace sur PostgreSQL Testcontainers : Docker requis) | Oui |
 | `cd orchestrator && ./mvnw package -DskipTests && java -jar target/orchestrator-0.1.0.jar` | Lance l'orchestrateur (port 8084) ; il s'abonne aux alertes gRPC | Oui |
 | `http://localhost:8082/swagger-ui.html` | Swagger UI du service REST (affiche le contrat ; choisir le serveur 8082 pour « Try it out ») | Oui |
 | `cd iot-simulator && .venv/Scripts/python -m capteur.simulateur --scenario scenarios/demo-alertes.json` | Scénario multi-patients (autres : `normal.json`, `afflux.json`) | Oui |
 | `docker build -f services/soap-dossier/Dockerfile -t smart-healthcare/soap-dossier:0.1.0 .` | Construit l'image d'un composant (même forme pour rest-portail, graphql-dashboard, grpc-telemetrie, orchestrator, iot-simulator, `web-client/Dockerfile`) ; à lancer depuis la racine | Oui |
-| `docker compose up -d --build` | Construit et lance PostgreSQL, les 5 services, le client web et la gateway (seul port publié : `${GATEWAY_PORT:-8080}`, 8090 sur ce poste via `.env`) | Oui |
+| `docker compose up -d --build` | Construit et lance PostgreSQL, RabbitMQ, les 6 services, le client web et la gateway (ports publiés : `${GATEWAY_PORT:-8080}` — 8090 sur ce poste via `.env` —, 5433 PostgreSQL, 15672 console RabbitMQ) | Oui |
 | `cd gateway && ./mvnw test` | Tests des routes et de l'authentification JWT de la gateway | Oui |
 | `curl -X POST -H 'Content-Type: application/json' -d '{"identifiant":"medecin","motDePasse":"medecin_dev"}' http://localhost:8090/auth/login` | Obtient un jeton (comptes `patient`, `medecin`, `admin`, D44) à envoyer en `Authorization: Bearer <jeton>` | Oui |
 | `cd gateway && ./mvnw package -DskipTests && java -jar target/gateway-0.1.0.jar` | Lance la gateway hors Docker (port 8080, services sur localhost:8081–8084) | Oui |
@@ -110,7 +118,7 @@ Conventions :
 | `docker compose run --rm -e SCENARIO= iot-simulator python -m capteur.simulateur --patient TN-0089012 --mesures 3 --critique-a 2` | Un seul patient dans Docker (vider `SCENARIO`, sinon `normal.json` s'applique) : valeur critique à la 2ᵉ mesure | Oui |
 | `curl -N "http://localhost:8090/events?access_token=<jeton>"` | Suit en direct le flux SSE des alertes et des prises en charge (format : `contracts/sse/README.md`) | Oui |
 | `curl -H "Authorization: Bearer <jeton>" "http://localhost:8090/orchestrator/workflows?limite=10"` | Trace des workflows (détail des étapes : `/orchestrator/workflows/WF-000001` ; contrat `contracts/orchestrateur/workflows-openapi.yaml`) | Oui |
-| `docker compose exec -T postgres psql -U postgres -c "CREATE USER orchestrator WITH PASSWORD 'orchestrator_dev'" -c "CREATE DATABASE orchestrator OWNER orchestrator"` | Une seule fois sur un volume PostgreSQL créé avant P5.3 (sinon `docker compose down -v` puis `up`) | Oui |
+| `docker compose exec -T postgres psql -U postgres -c "CREATE USER orchestrator WITH PASSWORD 'orchestrator_dev'" -c "CREATE DATABASE orchestrator OWNER orchestrator"` | Une seule fois sur un volume PostgreSQL créé avant P5.3 (sinon `docker compose down -v` puis `up`) ; idem pour `notifications` / `notifications_dev` sur un volume créé avant P6.1 | Oui |
 | `docker compose logs -f orchestrator` / `docker compose down` | Suit les workflows / arrête la plateforme (`-v` efface les données) | Oui |
 | `cd web-client && npm install` | Installe les dépendances du client Angular (versions exactes, D48) | Oui |
 | `cd web-client && npm test -- --watch=false` | Tests du client Angular (Vitest ; copie d'abord le référentiel de `contracts/seed/`). Sous Windows, lancer depuis un chemin `C:\…` (lettre majuscule) : avec `c:\…`, Vitest échoue avec « failed to find the runner » | Oui |

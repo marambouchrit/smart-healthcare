@@ -13,6 +13,17 @@ spring:
     url: ${ORCHESTRATEUR_DB_URL:jdbc:postgresql://localhost:5433/orchestrator}
     username: ${ORCHESTRATEUR_DB_USER:orchestrator}
     password: ${ORCHESTRATEUR_DB_PASSWORD:orchestrator_dev}
+  # Notifications asynchrones (P6.1, D56) : courtier RabbitMQ, publication confirmée et obligatoire (mandatory)
+  rabbitmq:
+    host: ${ORCHESTRATEUR_RABBITMQ_HOTE:localhost}
+    port: ${ORCHESTRATEUR_RABBITMQ_PORT:5672}
+    username: ${ORCHESTRATEUR_RABBITMQ_UTILISATEUR:smart_healthcare}
+    password: ${ORCHESTRATEUR_RABBITMQ_MOT_DE_PASSE:smart_healthcare_dev}
+    connection-timeout: ${ORCHESTRATEUR_DELAI_CONNEXION:PT2S}
+    publisher-confirm-type: correlated
+    publisher-returns: true
+    template:
+      mandatory: true
 
 orchestrateur:
   fuseau: Africa/Tunis
@@ -40,6 +51,11 @@ orchestrateur:
     tentatives: ${ORCHESTRATEUR_TENTATIVES:3}
     # attente avant le 2e essai, doublée ensuite (0,5 s puis 1 s)
     attente-initiale: ${ORCHESTRATEUR_ATTENTE_INITIALE:PT0.5S}
+
+  # Message PriseEnChargeTerminee (contracts/notifications/asyncapi.yaml)
+  notifications:
+    exchange: smart-healthcare.prises-en-charge
+    delai-confirmation: ${ORCHESTRATEUR_DELAI_REPONSE:PT5S}
 
 logging:
   level:

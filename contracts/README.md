@@ -22,6 +22,8 @@ un jeton JWT (`POST /auth/login`, D44) est exigé sauf pour les outils de consul
 |---|---|---|
 | Flux SSE des alertes | [`sse/README.md`](sse/README.md) | `GET /events` : événements `alerte` et `prise-en-charge` (états TERMINE, AMBULANCE, ECHEC) poussés par l'orchestrateur au client web (D45, D53) |
 | Trace des workflows (OpenAPI 3.0.3) | [`orchestrateur/workflows-openapi.yaml`](orchestrateur/workflows-openapi.yaml) | `GET /orchestrator/workflows` et `/{id}` : chaque instance de prise en charge, étape par étape (D54) |
+| Messages asynchrones RabbitMQ (**AsyncAPI 3.0.0**) | [`notifications/asyncapi.yaml`](notifications/asyncapi.yaml) | Message `PriseEnChargeTerminee` publié par l'orchestrateur à la fin de chaque workflow (exchange topic `smart-healthcare.prises-en-charge`), consommé par le service Notifications (file `notifications.prises-en-charge`) (P6.1, D56) ; voir [`notifications/README.md`](notifications/README.md) |
+| Notifications envoyées (OpenAPI 3.0.3) | [`notifications/notifications-openapi.yaml`](notifications/notifications-openapi.yaml) | `GET /notifications` : notifications simulées envoyées au médecin traitant et au contact familial (D56) |
 | Données fictives | [`seed/README.md`](seed/README.md) | Seule source de données (patients, médecins, couvertures CNAM, lettres-clés, traitements, plannings) |
 
 ## Opérations par service
@@ -32,6 +34,8 @@ un jeton JWT (`POST /auth/login`, D44) est exigé sauf pour les outils de consul
 | REST | `GET /api/creneaux` ; CRUD `/api/rendez-vous` (GET, POST, GET/{id}, PUT, PATCH, DELETE) ; `GET/PATCH /api/patients/{id}` ; `GET /api/patients/{id}/ordonnances` ; `POST /api/urgences` ; `POST /api/ambulances` ; erreurs en Problem Details |
 | GraphQL | Query `patient(id)`, `patients(filtres)`, `services` ; Mutation (orchestrateur seulement) `enregistrerConstantes`, `enregistrerAlerte`, `mettreAJourCouverture`, `creerFicheUrgence` |
 | gRPC | `EnvoyerMesures` (flux client → serveur), `SuivreAlertes` et `SuivreMesures` (flux serveur → client) |
+| AMQP (RabbitMQ) | `publierPriseEnCharge` (orchestrateur, send) → `recevoirPriseEnCharge` (Notifications, receive) |
+| Notifications | `GET /notifications` (filtres `patientId`, `alerteId`, `limite`) |
 
 ## Vérifications
 
@@ -44,5 +48,6 @@ un jeton JWT (`POST /auth/login`, D44) est exigé sauf pour les outils de consul
 | .proto | `python scripts/check_proto.py` | Compilation, sens du streaming, énumérations, sérialisation |
 | SDL | `python scripts/check_graphql.py` | Schéma chargé, exemples valides, requêtes hors contrat rejetées |
 | OpenAPI (portail) | `python scripts/check_openapi.py` | Spécification valide, références, cohérence avec le seed |
-| OpenAPI (trace) | inclus dans `check-contrats.sh` | Spécification valide |
+| OpenAPI (trace, notifications) | inclus dans `check-contrats.sh` | Spécification valide |
+| AsyncAPI | `node scripts/check-asyncapi.mjs` | Parser officiel AsyncAPI, exchange / file / opérations / bindings AMQP, exemples conformes au schéma, messages invalides rejetés |
 | Code ↔ contrat | tests des services (`bash scripts/tests-unitaires.sh`) | REST : opérations du code = opérations du contrat, contrat servi tel quel ; SOAP : classes générées depuis le WSDL et messages validés contre le XSD ; GraphQL : schéma chargé depuis `contracts/` ; gRPC et orchestrateur : code généré depuis le `.proto` et le WSDL ; SSE : format exact des événements |

@@ -91,6 +91,7 @@ class SecuriteTest extends ServicesSimulesTest {
             "POST, /graphql",
             "GET,  /events",
             "GET,  /orchestrator/workflows",
+            "GET,  /notifications",
     })
     void routesDesServicesExigentUnJeton(String methode, String chemin) {
         client.method(HttpMethod.valueOf(methode)).uri(chemin)

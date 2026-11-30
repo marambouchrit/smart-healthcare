@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests de chaque composant (P5.4) : 5 projets Java (Maven), 2 projets Python (unittest), le client Angular (Vitest).
+# Tests de chaque composant (P5.4, P6.1) : 6 projets Java (Maven), 2 projets Python (unittest), le client Angular (Vitest).
 # Prérequis : Docker démarré (Testcontainers) et `docker compose up -d postgres` (tests PostgreSQL du REST, SOAP et gRPC),
 # environnements Python préparés (voir CLAUDE.md), `npm install` fait dans web-client.
 # Usage (Git Bash, depuis la racine) : bash scripts/tests-unitaires.sh      Code de sortie : 0 si tout passe.
@@ -50,6 +50,7 @@ echo "Tests de chaque composant — journaux dans $JOURNAUX"
 maven services/soap-dossier
 maven services/rest-portail
 maven services/graphql-dashboard
+maven services/notifications
 maven orchestrator
 maven gateway
 python_unittest services/grpc-telemetrie

@@ -25,6 +25,7 @@ class RoutesTest extends ServicesSimulesTest {
             "GET,  /graphiql,                              graphql",
             "GET,  /events,                                orchestrateur",
             "GET,  /orchestrator/workflows,                orchestrateur",
+            "GET,  /notifications?patientId=TN-0012345,    notifications",
             "GET,  /,                                      web",
             "GET,  /main-F67VSUIB.js,                      web",
             "GET,  /seed/medecins.json,                    web",

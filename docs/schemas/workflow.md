@@ -16,6 +16,8 @@ sequenceDiagram
     participant R as Portail (REST)
     participant G as Tableau de bord (GraphQL)
     participant W as Client web (SSE)
+    participant Q as RabbitMQ
+    participant N as Notifications
 
     C->>T: EnvoyerMesures (FC 165 bpm)
     T-->>O: SuivreAlertes : alerte CRITIQUE (seuil 140 bpm)
@@ -34,7 +36,10 @@ sequenceDiagram
     O->>G: enregistrerAlerte, mettreAJourCouverture
     O->>G: creerFicheUrgence (CONSULTATION_URGENCE ou AMBULANCE)
     G-->>O: fiche FIC-…
+    O-)Q: AMQP PriseEnChargeTerminee (persistant, confirmé)
     O-->>W: SSE « prise-en-charge » (TERMINE / AMBULANCE)
+    Q-)N: file notifications.prises-en-charge (quand N est disponible)
+    Note over N: médecin traitant (e-mail), famille (SMS) — simulé
     Note over O,G: chaque appel : délais 2 s / 5 s, 3 essais sûrs,<br/>étape en échec → ECHEC tracé et diffusé (D54)
 ```
 
@@ -47,3 +52,4 @@ sequenceDiagram
 | ALERTE_TABLEAU_DE_BORD | GraphQL | `enregistrerAlerte` | oui (idempotent) |
 | COUVERTURE | GraphQL | `mettreAJourCouverture` | oui (idempotent) |
 | FICHE_URGENCE | GraphQL | `creerFicheUrgence` | seulement si la requête n'est pas partie |
+| NOTIFICATION (P6.1) | AMQP | publication confirmée sur RabbitMQ | oui (le consommateur est idempotent) ; un échec ne change pas l'état |

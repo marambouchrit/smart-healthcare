@@ -31,6 +31,25 @@ services:
       timeout: 3s
       retries: 20
 
+  # Courtier de messages RabbitMQ (P6.1, D56) : l'orchestrateur publie, le service Notifications consomme.
+  # AMQP (5672) reste interne ; la console d'administration est publiée sur l'hôte pour la démonstration.
+  rabbitmq:
+    image: rabbitmq:4.4.1-management-alpine
+    # nom de nœud stable : les files durables et les messages persistants survivent à un redémarrage (volume)
+    hostname: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_UTILISATEUR:-smart_healthcare}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_MOT_DE_PASSE:-smart_healthcare_dev}
+    ports:
+      - "${RABBITMQ_CONSOLE_PORT:-15672}:15672"
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
   # Service SOAP — Dossier patient & CNAM (base soap_dossier)
   soap-dossier:
     build:
@@ -102,8 +121,14 @@ services:
       ORCHESTRATEUR_DB_URL: jdbc:postgresql://postgres:5432/orchestrator
       ORCHESTRATEUR_DB_USER: orchestrator
       ORCHESTRATEUR_DB_PASSWORD: ${ORCHESTRATEUR_DB_PASSWORD:-orchestrator_dev}
+      # Notifications asynchrones (P6.1, D56)
+      ORCHESTRATEUR_RABBITMQ_HOTE: rabbitmq
+      ORCHESTRATEUR_RABBITMQ_UTILISATEUR: ${RABBITMQ_UTILISATEUR:-smart_healthcare}
+      ORCHESTRATEUR_RABBITMQ_MOT_DE_PASSE: ${RABBITMQ_MOT_DE_PASSE:-smart_healthcare_dev}
     depends_on:
       postgres:
+        condition: service_healthy
+      rabbitmq:
         condition: service_healthy
       grpc-telemetrie:
         condition: service_started
@@ -113,6 +138,25 @@ services:
         condition: service_started
       graphql-dashboard:
         condition: service_started
+
+  # Service Notifications (P6.1, D56, base notifications) : consomme la file RabbitMQ ; lecture par la gateway
+  notifications:
+    build:
+      context: .
+      dockerfile: services/notifications/Dockerfile
+    image: smart-healthcare/notifications
+    environment:
+      NOTIFICATIONS_DB_URL: jdbc:postgresql://postgres:5432/notifications
+      NOTIFICATIONS_DB_USER: notifications
+      NOTIFICATIONS_DB_PASSWORD: ${NOTIFICATIONS_DB_PASSWORD:-notifications_dev}
+      NOTIFICATIONS_RABBITMQ_HOTE: rabbitmq
+      NOTIFICATIONS_RABBITMQ_UTILISATEUR: ${RABBITMQ_UTILISATEUR:-smart_healthcare}
+      NOTIFICATIONS_RABBITMQ_MOT_DE_PASSE: ${RABBITMQ_MOT_DE_PASSE:-smart_healthcare_dev}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
 
   # API Gateway — seul port publié (8080) : /ws/dossier/**, /api/**, /graphql, /orchestrator/**, /events
   gateway:
@@ -125,6 +169,7 @@ services:
       GATEWAY_REST_URL: http://rest-portail:8082
       GATEWAY_GRAPHQL_URL: http://graphql-dashboard:8083
       GATEWAY_ORCHESTRATOR_URL: http://orchestrator:8084
+      GATEWAY_NOTIFICATIONS_URL: http://notifications:8085
       GATEWAY_WEB_URL: http://web-client:4200
     ports:
       # Port de l'hôte configurable (D43) : 8080 par défaut ; GATEWAY_PORT dans .env si 8080 est déjà pris sur le poste
@@ -134,6 +179,7 @@ services:
       - rest-portail
       - graphql-dashboard
       - orchestrator
+      - notifications
       - web-client
 
   # Client web Angular servi par nginx (D51) ; aucun port publié : on y accède par la gateway
@@ -159,3 +205,4 @@ services:
 
 volumes:
   postgres-data:
+  rabbitmq-data:

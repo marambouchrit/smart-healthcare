@@ -3,6 +3,7 @@ import { HttpTestingController, TestRequest, provideHttpClientTesting } from '@a
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 
+import { Notification } from '../../core/api/notifications';
 import { DossierPatient, PatientResume } from '../../core/api/tableau-de-bord';
 import { FichePatient } from './fiche-patient';
 import { TableauDeBord } from './tableau-de-bord';
@@ -79,6 +80,31 @@ const DOSSIER: DossierPatient = {
   ],
 };
 
+const NOTIFICATIONS: Notification[] = [
+  {
+    id: 'NOT-000002',
+    alerteId: 'ALR-000001',
+    patientId: 'TN-0012345',
+    etatPriseEnCharge: 'TERMINE',
+    destinataire: { type: 'FAMILLE', identifiant: null, nom: 'Sami Mansouri', lien: 'ENFANT' },
+    canal: 'SMS',
+    adresse: '+216 22 100 001',
+    contenu: "Hédi Mansouri a déclenché une alerte critique (Fréquence cardiaque 165 bpm > 140 bpm). Une consultation d'urgence est prévue à 10:30.",
+    envoyeeLe: '2026-11-22T10:15:04+01:00',
+  },
+  {
+    id: 'NOT-000001',
+    alerteId: 'ALR-000001',
+    patientId: 'TN-0012345',
+    etatPriseEnCharge: 'TERMINE',
+    destinataire: { type: 'MEDECIN', identifiant: 'MED-001', nom: 'Dr Amine Ben Salah', lien: null },
+    canal: 'EMAIL',
+    adresse: 'a.bensalah@hopital.example',
+    contenu: "Alerte CRITIQUE pour Hédi Mansouri (TN-0012345) : Fréquence cardiaque 165 bpm > 140 bpm. Rendez-vous d'urgence RDV-000001 à 10:30. Fiche FIC-000001.",
+    envoyeeLe: '2026-11-22T10:15:04+01:00',
+  },
+];
+
 function preparer() {
   TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting(), provideRouter([])] });
   return TestBed.inject(HttpTestingController);
@@ -142,7 +168,7 @@ describe('Tableau de bord médecin (P4.4)', () => {
 });
 
 describe('Fiche patient (P4.4)', () => {
-  async function ouvrir(dossier: DossierPatient | null) {
+  async function ouvrir(dossier: DossierPatient | null, notifications: Notification[] | 'panne' = NOTIFICATIONS) {
     const http = preparer();
     const fixture = TestBed.createComponent(FichePatient);
     fixture.componentRef.setInput('id', 'TN-0012345');
@@ -150,6 +176,15 @@ describe('Fiche patient (P4.4)', () => {
     const req = gql(http, 'query Dossier');
     expect(req.request.body.variables).toEqual({ id: 'TN-0012345' });
     req.flush({ data: { patient: dossier } });
+    // P6.1 : notifications du patient lues au service Notifications par la gateway
+    const notif = http.expectOne((r) => r.url === '/notifications');
+    expect(notif.request.method).toBe('GET');
+    expect(notif.request.params.get('patientId')).toBe('TN-0012345');
+    if (notifications === 'panne') {
+      notif.flush(null, { status: 502, statusText: 'Bad Gateway' });
+    } else {
+      notif.flush(notifications);
+    }
     const hist = gql(http, 'historiqueSoins(');
     expect(hist.request.body.variables.id).toBe('TN-0012345');
     expect(hist.request.body.variables.depuis).toMatch(/^\d{4}-\d{2}-\d{2}$/);
@@ -189,8 +224,28 @@ describe('Fiche patient (P4.4)', () => {
     expect(el.querySelector('[data-historique]')?.textContent).toContain('Critique 1');
   });
 
+  it('affiche les notifications envoyées au médecin traitant et à la famille (P6.1)', async () => {
+    const { el } = await ouvrir(DOSSIER);
+    const famille = el.querySelector('[data-notification="NOT-000002"]')!;
+    expect(famille.textContent).toContain('Sami Mansouri');
+    expect(famille.textContent).toContain('famille, enfant');
+    expect(famille.textContent).toContain('SMS à +216 22 100 001');
+    expect(famille.textContent).toContain("consultation d'urgence est prévue à 10:30");
+    const medecin = el.querySelector('[data-notification="NOT-000001"]')!;
+    expect(medecin.textContent).toContain('Dr Amine Ben Salah');
+    expect(medecin.textContent).toContain('médecin traitant');
+    expect(medecin.textContent).toContain('E-mail à a.bensalah@hopital.example');
+  });
+
+  it("une panne du service Notifications n'empêche pas d'afficher la fiche (P6.1)", async () => {
+    const { el } = await ouvrir(DOSSIER, 'panne');
+    expect(el.querySelector('h1')?.textContent).toContain('Hédi Mansouri');
+    expect(el.querySelector('[data-fiche="FIC-000001"]')).not.toBeNull();
+    expect(el.textContent).toContain('Notifications indisponibles : Service injoignable. Réessayez dans un instant.');
+  });
+
   it('indique un patient inconnu (patient = null)', async () => {
-    const { el } = await ouvrir(null);
+    const { el } = await ouvrir(null, []);
     expect(el.querySelector('[role=alert]')?.textContent).toContain('Aucun patient TN-0012345');
   });
 });

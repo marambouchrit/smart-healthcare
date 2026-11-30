@@ -112,6 +112,37 @@
     }
   </section>
 
+  <section class="panneau">
+    <h2>Notifications envoyées</h2>
+    @if (erreurNotifications(); as e) {
+      <p class="bandeau erreur" role="status">{{ e }}</p>
+    } @else if (notifications() === null) {
+      <p class="discret">Chargement…</p>
+    } @else if (notifications()!.length === 0) {
+      <p class="discret">Aucune notification envoyée.</p>
+    } @else {
+      <ul class="liste" data-notifications>
+        @for (n of notifications(); track n.id) {
+          <li class="ligne" [attr.data-notification]="n.id">
+            <div>
+              <strong>{{ n.destinataire.nom }}</strong>
+              @if (n.destinataire.type === 'FAMILLE') {
+                <span class="discret"> · famille{{ n.destinataire.lien ? ', ' + LIEN[n.destinataire.lien] : '' }}</span>
+              } @else {
+                <span class="discret"> · médecin traitant</span>
+              }
+              <div>{{ n.contenu }}</div>
+              <div class="discret">{{ n.canal === 'SMS' ? 'SMS' : 'E-mail' }} à {{ n.adresse }} · {{ dateHeure(n.envoyeeLe) }} · {{ n.alerteId }}</div>
+            </div>
+            <div class="actions">
+              <span class="badge">{{ n.canal === 'SMS' ? 'SMS' : 'E-mail' }}</span>
+            </div>
+          </li>
+        }
+      </ul>
+    }
+  </section>
+
   <div class="grille-2">
     <section class="panneau">
       <h2>Alertes récentes</h2>

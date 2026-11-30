@@ -15,6 +15,9 @@ le seul à enchaîner les appels (couplage lâche, D5). Chaque service a sa prop
 | Télémétrie | Python + grpcio | Reçoit les mesures, détecte et diffuse les alertes | `.proto` |
 | Orchestrateur | Spring Boot | Workflow de prise en charge, relais des constantes, flux SSE, trace | SSE, OpenAPI de la trace |
 | Capteurs IoT | Python | Scénarios de mesures (normal, alertes, afflux) | `.proto` |
+| RabbitMQ (P6.1) | Courtier AMQP 0.9.1 | Transporte les messages de fin de workflow, même si le destinataire est arrêté | AsyncAPI |
+| Notifications (P6.1) | Spring Boot + Spring AMQP + JDBC | Prévient (simulé) le médecin traitant et la famille ; lecture `GET /notifications` | AsyncAPI + OpenAPI |
 
 Règle d'architecture : aucun service ne lit la base d'un autre ni ne l'appelle ; seul l'orchestrateur relie
-SOAP, REST, GraphQL et gRPC.
+SOAP, REST, GraphQL et gRPC. La flèche en pointillés est **asynchrone** (P6.1) : l'orchestrateur dépose un message
+dans RabbitMQ et continue, le service Notifications le lit quand il est disponible.

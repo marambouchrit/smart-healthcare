@@ -215,6 +215,7 @@ describe('Fiche patient mise à jour en direct (P4.5)', () => {
       for (const r of http.match((r) => r.url === '/graphql')) {
         r.flush({ data: { patient: null } });
       }
+      http.match((r) => r.url === '/notifications').forEach((r) => r.flush([]));
     };
     repondre();
 
@@ -231,5 +232,9 @@ describe('Fiche patient mise à jour en direct (P4.5)', () => {
       'historique',
     ]);
     relectures.forEach((r) => r.flush({ data: { patient: null } }));
+    // P6.1 : les notifications envoyées sont relues avec le dossier
+    const notifications = http.match((r) => r.url === '/notifications');
+    expect(notifications.length).toBe(1);
+    notifications.forEach((r) => r.flush([]));
   });
 });

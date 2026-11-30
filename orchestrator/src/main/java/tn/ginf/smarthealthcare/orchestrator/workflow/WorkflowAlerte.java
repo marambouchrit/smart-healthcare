@@ -32,6 +32,8 @@ import tn.ginf.smarthealthcare.orchestrator.workflow.Ports.RendezVousUrgence;
  * avec la raison donnée par le service SOAP en commentaire.
  * Robustesse (P5.3, D54) : chaque appel passe par {@link Tentatives} (délais d'attente dans les clients, nouveaux
  * essais sûrs) et chaque instance est tracée étape par étape ({@link Ports.Traces}).
+ * Notifications (P6.1, D56) : à la fin de chaque workflow, quel que soit son état, un message est publié sur RabbitMQ
+ * (étape NOTIFICATION, service AMQP) ; une panne du courtier n'interrompt ni ne change la prise en charge.
  */
 @Service
 public class WorkflowAlerte {
@@ -58,6 +60,9 @@ public class WorkflowAlerte {
 
     private static final DateTimeFormatter HEURE = DateTimeFormatter.ofPattern("HH:mm");
 
+    /** Aucune publication (tests des phases précédentes, qui ne s'y intéressent pas). */
+    static final Ports.Notifications SANS_NOTIFICATION = message -> {};
+
     /** Trace inactive (tests qui ne s'y intéressent pas). */
     static final Ports.Traces SANS_TRACE = new Ports.Traces() {
         public long demarrer(AlerteRecue alerte, OffsetDateTime debut) { return 0; }
@@ -70,27 +75,43 @@ public class WorkflowAlerte {
     private final Ports.TableauDeBord tableauDeBord;
     private final Ports.Diffusion diffusion;
     private final Ports.Traces traces;
+    private final Ports.Notifications notifications;
     private final Tentatives tentatives;
     private final ZoneId fuseau;
     private final Clock horloge;
 
     @Autowired
     public WorkflowAlerte(Ports.Dossier dossier, Ports.Portail portail, Ports.TableauDeBord tableauDeBord,
-                          Ports.Diffusion diffusion, Ports.Traces traces,
+                          Ports.Diffusion diffusion, Ports.Traces traces, Ports.Notifications notifications,
                           @Value("${orchestrateur.appels.tentatives}") int maximumEssais,
                           @Value("${orchestrateur.appels.attente-initiale}") Duration attenteInitiale,
                           @Value("${orchestrateur.fuseau}") String fuseau) {
-        this(dossier, portail, tableauDeBord, diffusion, traces,
+        this(dossier, portail, tableauDeBord, diffusion, traces, notifications,
+                new Tentatives(maximumEssais, attenteInitiale, d -> Thread.sleep(d.toMillis())), fuseau, Clock.systemUTC());
+    }
+
+    /** Sans notification (tests de la trace, P5.3). */
+    public WorkflowAlerte(Ports.Dossier dossier, Ports.Portail portail, Ports.TableauDeBord tableauDeBord,
+                          Ports.Diffusion diffusion, Ports.Traces traces, int maximumEssais, Duration attenteInitiale,
+                          String fuseau) {
+        this(dossier, portail, tableauDeBord, diffusion, traces, SANS_NOTIFICATION,
                 new Tentatives(maximumEssais, attenteInitiale, d -> Thread.sleep(d.toMillis())), fuseau, Clock.systemUTC());
     }
 
     WorkflowAlerte(Ports.Dossier dossier, Ports.Portail portail, Ports.TableauDeBord tableauDeBord,
                    Ports.Diffusion diffusion, Ports.Traces traces, Tentatives tentatives, String fuseau, Clock horloge) {
+        this(dossier, portail, tableauDeBord, diffusion, traces, SANS_NOTIFICATION, tentatives, fuseau, horloge);
+    }
+
+    WorkflowAlerte(Ports.Dossier dossier, Ports.Portail portail, Ports.TableauDeBord tableauDeBord,
+                   Ports.Diffusion diffusion, Ports.Traces traces, Ports.Notifications notifications,
+                   Tentatives tentatives, String fuseau, Clock horloge) {
         this.dossier = dossier;
         this.portail = portail;
         this.tableauDeBord = tableauDeBord;
         this.diffusion = diffusion;
         this.traces = traces;
+        this.notifications = notifications;
         this.tentatives = tentatives;
         this.fuseau = ZoneId.of(fuseau);
         this.horloge = horloge;
@@ -114,6 +135,7 @@ public class WorkflowAlerte {
             resultat = Resultat.echec(instance.aRegulariser);
         }
         PriseEnCharge evenement = evenement(alerte, resultat);
+        instance.notifier(evenement, erreur);
         instance.terminer(evenement, erreur);
         sansBloquer(alerte.id(), "Diffusion SSE", () -> diffusion.priseEnCharge(evenement));
         return resultat;
@@ -207,6 +229,25 @@ public class WorkflowAlerte {
             }
             EtapeTrace etape = new EtapeTrace(++ordre, nom, service, debut, dureeMs, essais, statut, tronquer(detail));
             sansBloquer(id, "Trace", () -> traces.etape(workflowId, etape));
+        }
+
+        /**
+         * P6.1 : publication du message de fin (étape NOTIFICATION). Nouvel essai sur toute panne technique : le
+         * consommateur est idempotent (même alerte), un doublon ne crée pas de seconde notification. Un échec est
+         * tracé mais ne change pas l'état du workflow, déjà décidé.
+         */
+        void notifier(PriseEnCharge evenement, String erreur) {
+            if (notifications == SANS_NOTIFICATION) {
+                return;   // workflow construit sans courtier (tests des phases précédentes) : pas d'étape
+            }
+            Ports.PriseEnChargeTerminee message = new Ports.PriseEnChargeTerminee(alerte, evenement, tronquer(erreur));
+            try {
+                etape("NOTIFICATION", "AMQP", false, () -> { notifications.publier(message); return evenement.etat(); },
+                        etat -> "message prise-en-charge." + etat.toLowerCase() + " publié", null);
+                log.info("[{}] Notification publiée sur RabbitMQ (prise-en-charge.{})", id, evenement.etat().toLowerCase());
+            } catch (RuntimeException e) {
+                log.warn("[{}] Notification non publiée (prise en charge inchangée) : {}", id, e.getMessage());
+            }
         }
 
         void terminer(PriseEnCharge evenement, String erreur) {

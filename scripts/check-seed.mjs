@@ -45,6 +45,11 @@ for (const p of patients) {
   check(serviceCodes.has(p.serviceCode), `patients ${p.id} : service inconnu « ${p.serviceCode} »`);
   check(['FAIBLE', 'MOYEN', 'ELEVE'].includes(p.niveauRisque), `patients ${p.id} : niveauRisque invalide`);
   check(medecinIds.has(p.medecinTraitantId), `patients ${p.id} : médecin inconnu « ${p.medecinTraitantId} »`);
+  // contact familial prévenu par le service Notifications (P6.1, D56)
+  const c = p.contactUrgence;
+  check(c && c.nom && c.prenom, `patients ${p.id} : contactUrgence absent ou sans nom`);
+  check(c && ['CONJOINT', 'ENFANT', 'PARENT', 'FRERE_SOEUR', 'AUTRE'].includes(c.lien), `patients ${p.id} : lien du contact invalide`);
+  check(c && /^\+216 \d{2} \d{3} \d{3}$/.test(c.telephone), `patients ${p.id} : téléphone du contact invalide`);
 }
 for (const c of couvertures) {
   check(patientIds.has(c.patientId), `couvertures-cnam : patient inconnu « ${c.patientId} »`);

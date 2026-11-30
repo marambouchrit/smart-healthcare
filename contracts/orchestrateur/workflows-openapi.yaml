@@ -100,8 +100,11 @@ components:
       description: |
         ALERTE_RECUE (gRPC), DROITS_CNAM (SOAP verifierDroitsCNAM), CRENEAU_URGENCE (REST POST /api/urgences),
         AMBULANCE (REST POST /api/ambulances), ALERTE_TABLEAU_DE_BORD (GraphQL enregistrerAlerte),
-        COUVERTURE (GraphQL mettreAJourCouverture), FICHE_URGENCE (GraphQL creerFicheUrgence).
-      enum: [ALERTE_RECUE, DROITS_CNAM, CRENEAU_URGENCE, AMBULANCE, ALERTE_TABLEAU_DE_BORD, COUVERTURE, FICHE_URGENCE]
+        COUVERTURE (GraphQL mettreAJourCouverture), FICHE_URGENCE (GraphQL creerFicheUrgence),
+        NOTIFICATION (AMQP : message publié sur RabbitMQ à la fin du workflow, quel que soit son état, P6.1, D56 ;
+        contracts/notifications/asyncapi.yaml). Une étape NOTIFICATION en ECHEC ne change pas l'état du workflow.
+      enum: [ALERTE_RECUE, DROITS_CNAM, CRENEAU_URGENCE, AMBULANCE, ALERTE_TABLEAU_DE_BORD, COUVERTURE, FICHE_URGENCE,
+             NOTIFICATION]
 
     StatutEtape:
       type: string
@@ -133,7 +136,7 @@ components:
       properties:
         ordre: { type: integer, minimum: 1 }
         nom: { $ref: '#/components/schemas/NomEtape' }
-        service: { type: string, enum: [gRPC, SOAP, REST, GraphQL] }
+        service: { type: string, enum: [gRPC, SOAP, REST, GraphQL, AMQP] }
         debut: { type: string, format: date-time }
         dureeMs: { type: integer, description: "Durée totale de l'étape, essais et attentes compris." }
         tentatives: { type: integer, minimum: 1, description: "Nombre d'appels effectués (1 = sans nouvel essai)." }
